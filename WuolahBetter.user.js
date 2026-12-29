@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         WuolahBetter
 // @namespace    https://github.com/Alesis124/WuolahBetter
-// @version      1.1.3
+// @version      1.1.4
 // @description  Mejoras para Wuolah: descarga y reparacion de PDF (qpdf-wasm + pdf-lib), modo Pro en cliente, bloqueo de anuncios/analiticas y soporte movil/tablet.
 // @author       Alesis124
 // @license      MIT
@@ -172,7 +172,6 @@
     return { buf: out, replaced };
   }
 
-  // Extrae el ID tanto de /apuntes-pdf-123 como de /document/123-abc o /documents/123
   function extractDocIdFromText(text) {
     if (!text) return null;
     const s = String(text);
@@ -226,7 +225,6 @@
       if (/^[^\\/:*?"<>|]{1,120}\.pdf$/i.test(t)) return t;
     }
 
-    // Intentar sacar nombre del titulo de la pagina o del slug
     const slugMatch = location.pathname.match(/\/([^/]+-pdf-\d+)/i);
     if (slugMatch && slugMatch[1]) {
       return slugMatch[1].replace(/-/g, ' ') + '.pdf';
@@ -646,16 +644,28 @@
     if (qpdfModulePromise) return qpdfModulePromise;
     qpdfModulePromise = (async () => {
       const factory = await loadQpdfFactory();
-      const wasmBinary = await loadQpdfWasmBinary();
+      const wasmArrayBuffer = await loadQpdfWasmBinary();
 
-      if (!wasmBinary) {
+      if (!wasmArrayBuffer) {
         throw new Error('No se pudo obtener qpdf.wasm');
       }
 
+      const wasmU8 = new Uint8Array(wasmArrayBuffer);
+      const wasmBlob = new Blob([wasmU8], { type: 'application/wasm' });
+      const wasmBlobUrl = URL.createObjectURL(wasmBlob);
+
       const qpdf = await factory({
-        wasmBinary,
+        wasmBinary: wasmU8,
+        locateFile: (path) => {
+          if (path && /\.wasm(\?|$)/i.test(path)) return wasmBlobUrl;
+          return QPDF_WASM_CDN;
+        },
         noInitialRun: true,
       });
+
+      setTimeout(() => {
+        try { URL.revokeObjectURL(wasmBlobUrl); } catch (_) {}
+      }, 60000);
 
       log('qpdf-wasm inicializado correctamente');
       return qpdf;
@@ -664,7 +674,11 @@
   }
 
   function safeUnlink(qpdf, path) {
-    try { if (qpdf.FS.analyzePath(path).exists) qpdf.FS.unlink(path); } catch (_) {}
+    try {
+      if (qpdf && qpdf.FS && typeof qpdf.FS.unlink === 'function') {
+        qpdf.FS.unlink(path);
+      }
+    } catch (_) {}
   }
 
   async function repairWithQpdf(decodedBuf) {
@@ -675,24 +689,29 @@
     safeUnlink(qpdf, inPath);
     safeUnlink(qpdf, outPath);
 
-    qpdf.FS.writeFile(inPath, new Uint8Array(decodedBuf));
-
     try {
-      qpdf.callMain(['--recover', inPath, outPath]);
-    } catch (e) {
-      warn('qpdf-wasm (--recover) excepcion:', e);
-    }
+      qpdf.FS.writeFile(inPath, new Uint8Array(decodedBuf));
 
-    let fixed = null;
-    try {
-      fixed = qpdf.FS.readFile(outPath);
-    } catch (_) {}
+      try {
+        qpdf.callMain([inPath, outPath]);
+      } catch (e) {
+        warn('qpdf-wasm excepcion:', e);
+      }
 
-    if (fixed && fixed.byteLength > 5 && isPdfBuffer(fixed.buffer)) {
-      log(`qpdf-wasm --recover OK (${fixed.byteLength} bytes)`);
-      return fixed.buffer.slice(fixed.byteOffset, fixed.byteOffset + fixed.byteLength);
+      let fixed = null;
+      try {
+        fixed = qpdf.FS.readFile(outPath);
+      } catch (_) {}
+
+      if (fixed && fixed.byteLength > 5 && isPdfBuffer(fixed.buffer)) {
+        log(`qpdf-wasm reparado OK (${fixed.byteLength} bytes)`);
+        return fixed.buffer.slice(fixed.byteOffset, fixed.byteOffset + fixed.byteLength);
+      }
+      return null;
+    } finally {
+      safeUnlink(qpdf, inPath);
+      safeUnlink(qpdf, outPath);
     }
-    return null;
   }
 
   async function fallbackPdfLibWithRefSanitize(decodedBuf) {
@@ -1167,7 +1186,7 @@
   }
 
   function init() {
-    log('Iniciando WuolahBetter v1.1.3');
+    log('Iniciando WuolahBetter v1.1.4');
     installNetworkHooks();
     applyCleanUi();
     registerMenus();
