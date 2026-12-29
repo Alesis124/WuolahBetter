@@ -1,6 +1,7 @@
+// ==UserScript==
 // @name         WuolahBetter
 // @namespace    https://github.com/Alesis124/WuolahBetter
-// @version      1.0.0
+// @version      1.0.1
 // @description  Mejoras para Wuolah, procesamiento y reparación de PDF, personalización de interfaz y privacidad.
 // @author       Alesis124
 // @license      MIT
@@ -8,9 +9,24 @@
 // @supportURL   https://github.com/Alesis124/WuolahBetter/issues
 // @updateURL    https://raw.githubusercontent.com/Alesis124/WuolahBetter/main/WuolahBetter.user.js
 // @downloadURL  https://raw.githubusercontent.com/Alesis124/WuolahBetter/main/WuolahBetter.user.js
+// @match        https://wuolah.com/*
+// @match        https://www.wuolah.com/*
+// @require      https://cdn.jsdelivr.net/npm/pdf-lib@1.17.1/dist/pdf-lib.min.js
+// @require      https://cdn.jsdelivr.net/npm/@neslinesli93/qpdf-wasm@0.3.1/dist/qpdf.js
+// @resource     qpdf-wasm https://cdn.jsdelivr.net/npm/@neslinesli93/qpdf-wasm@0.3.1/dist/qpdf.wasm
+// @grant        GM_getValue
+// @grant        GM_setValue
+// @grant        GM_addStyle
+// @grant        GM_registerMenuCommand
+// @grant        GM.getResourceUrl
+// @run-at       document-start
+// ==/UserScript==
 
 /*
- * WuolahBetter
+ * ============================================================
+ *                       WuolahBetter
+ * ============================================================
+ *
  * Copyright (c) 2026 Alesis124
  * https://github.com/Alesis124/WuolahBetter
  *
@@ -22,8 +38,14 @@
  * - Este proyecto incorpora y adapta código de WuolahExtra.
  * - https://github.com/pablouser1/WuolahExtra
  *
- * Licencia MIT. Se conservan los derechos y avisos
- * de copyright correspondientes a los autores originales.
+ * Dependencias:
+ * - pdf-lib
+ * - qpdf-wasm
+ *
+ * Licencia MIT. Se conservan los derechos y avisos de
+ * copyright correspondientes a los autores originales.
+ *
+ * ============================================================
  */
 
 (function () {
