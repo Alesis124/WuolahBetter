@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         WuolahBetter
 // @namespace    https://github.com/Alesis124/WuolahBetter
-// @version      1.1.9
+// @version      1.2.0
 // @description  Mejoras para Wuolah: descarga y reparacion de PDF con pagina 1 del visor, modo Pro en cliente, bloqueo de anuncios/analiticas y soporte movil/tablet.
 // @author       Alesis124
 // @license      MIT
@@ -125,10 +125,23 @@
     return u8[0] === 0x25 && u8[1] === 0x50 && u8[2] === 0x44 && u8[3] === 0x46;
   }
 
-  // Wuolah ofusca solo los primeros 100 bytes con XOR-27
+  // Comprueba que el PDF no sea un chunk parcial (Range request)
+  function isCompletePdfBuffer(buf) {
+    if (!isPdfBuffer(buf) || buf.byteLength < 1024) return false;
+    const u8 = new Uint8Array(buf);
+    const tailLen = Math.min(2048, u8.length);
+    const tailStart = u8.length - tailLen;
+    let tailStr = '';
+    for (let i = tailStart; i < u8.length; i++) {
+      tailStr += String.fromCharCode(u8[i]);
+    }
+    return tailStr.includes('%%EOF');
+  }
+
+  // CORREGIDO: Wuolah aplica XOR-27 sobre los primeros 1024 bytes
   function xor27HeaderOnly(buf) {
     const u8 = new Uint8Array(buf);
-    const limit = Math.min(100, u8.length);
+    const limit = Math.min(1024, u8.length);
     for (let i = 0; i < limit; i++) u8[i] ^= 27;
     return u8.buffer;
   }
@@ -222,17 +235,23 @@
   }
 
   function registerCapturedPdf(buf, source) {
-    if (!buf || buf.byteLength < 100) return;
-    if (isPdfBuffer(buf)) {
-      capturedPdfBuf = buf.slice(0);
-      log(`PDF valido capturado (${source}), bytes=${buf.byteLength}`);
+    if (!buf || buf.byteLength < 1024) return;
+    const candidate = isPdfBuffer(buf) ? buf : decodePdfBuffer(buf);
+    if (!candidate) return;
+
+    // Ignorar chunks parciales (Range requests) que no contengan %%EOF
+    if (!isCompletePdfBuffer(candidate)) {
+      log(`Ignorado posible chunk parcial (${source}), bytes=${candidate.byteLength}`);
       return;
     }
-    const dec = decodePdfBuffer(buf);
-    if (dec) {
-      capturedPdfBuf = dec;
-      log(`PDF capturado y desofuscado (${source}), bytes=${dec.byteLength}`);
+
+    // No sustituir un PDF capturado grande por uno mas pequeno
+    if (capturedPdfBuf && capturedPdfBuf.byteLength > candidate.byteLength) {
+      return;
     }
+
+    capturedPdfBuf = candidate.slice(0);
+    log(`PDF completo capturado (${source}), bytes=${candidate.byteLength}`);
   }
 
   function findCdnPdfUrls(docId) {
@@ -295,7 +314,8 @@
                 patchJsonResponse(res, () => ({ items: [] }));
               }
               const ct = (res.headers.get('content-type') || '').toLowerCase();
-              if (ct.includes('pdf') || /\.pdf(\?|$)/i.test(res.url || url)) {
+              const cr = res.headers.get('content-range') || '';
+              if (!cr && (ct.includes('pdf') || /\.pdf(\?|$)/i.test(res.url || url))) {
                 res.clone().arrayBuffer().then(buf => registerCapturedPdf(buf, 'fetch')).catch(() => {});
               }
             } catch (_) {}
@@ -325,6 +345,7 @@
         XHR.prototype.send = function () {
           this.addEventListener('load', () => {
             try {
+              if (this.status === 206) return;
               const u = this.__wbUrl || '';
               const ct = (this.getResponseHeader('content-type') || '').toLowerCase();
               if (ct.includes('pdf') || /\.pdf(\?|$)/i.test(u)) {
@@ -343,12 +364,13 @@
       }
     } catch (_) {}
 
+    // Captura cualquier Blob del visor (sin restringir solo a application/octet-stream)
     try {
       const origCreate = pageWin.URL.createObjectURL.bind(pageWin.URL);
       if (!origCreate.__wuolahBetterHooked) {
         const wrappedCreate = function (obj) {
           try {
-            if (!isDownloading && obj instanceof pageWin.Blob && obj.type === 'application/octet-stream') {
+            if (!isDownloading && obj instanceof pageWin.Blob && obj.size > 1024) {
               obj.arrayBuffer().then(buf => registerCapturedPdf(buf, 'createObjectURL')).catch(() => {});
             }
           } catch (_) {}
@@ -425,7 +447,10 @@
   }
 
   async function getPdfBuffer(docId) {
-    if (capturedPdfBuf) return capturedPdfBuf.slice(0);
+    // Solo usar capturado si es un PDF completo
+    if (capturedPdfBuf && isCompletePdfBuffer(capturedPdfBuf)) {
+      return capturedPdfBuf.slice(0);
+    }
     for (const url of findCdnPdfUrls(docId)) {
       try {
         log('Descargando desde CDN:', url);
@@ -439,7 +464,6 @@
     return null;
   }
 
-  // Sin scrollTo para no limpiar el canvas virtualizado
   async function waitForViewerPageCanvas(pageIndex = 0, timeoutMs = 5000) {
     const start = Date.now();
     while (Date.now() - start < timeoutMs) {
@@ -494,15 +518,19 @@
     });
   }
 
-  async function fallbackPdfLibWithRefSanitize(decodedBuf) {
+  // Sanea la referencia rota 3 0 R (u otras) ANTES de cargar con pdf-lib
+  async function loadPdfDocSanitized(decodedBuf) {
     const pdfLib = getPdfLib();
     if (!pdfLib || !pdfLib.PDFDocument) throw new Error('pdf-lib no esta disponible.');
+
     let u8 = new Uint8Array(decodedBuf);
     const replacedSet = new Set();
+
     for (let attempt = 0; attempt < 15; attempt++) {
       const origError = console.error;
       const origWarn = console.warn;
       let foundRef = null;
+
       console.error = (...args) => {
         const msg = args.map(String).join(' ');
         const m = msg.match(/Invalid object ref:\s*(\d+)\s+(\d+)\s+R/i);
@@ -515,35 +543,51 @@
         if (m) foundRef = { num: m[1], gen: m[2] };
         origWarn.apply(console, args);
       };
+
       try {
+        // Se usa throwOnInvalidObject: true (por defecto) para detectar refs rotas antes de crear undefined
         const pdfDoc = await pdfLib.PDFDocument.load(u8, {
           ignoreEncryption: true,
-          throwOnInvalidObject: false,
           updateMetadata: false
         });
         console.error = origError;
         console.warn = origWarn;
-        return { pdfDoc, sanitizedBuf: u8.buffer };
+        return pdfDoc;
       } catch (e) {
         console.error = origError;
         console.warn = origWarn;
+
         if (!foundRef && e && e.message) {
           const m = String(e.message).match(/Invalid object ref:\s*(\d+)\s+(\d+)\s+R/i);
           if (m) foundRef = { num: m[1], gen: m[2] };
         }
-        if (!foundRef) break;
+        if (!foundRef) {
+          // Si falla por otro motivo, probar una vez con throwOnInvalidObject: false
+          if (attempt === 0) {
+            try {
+              return await pdfLib.PDFDocument.load(u8, {
+                ignoreEncryption: true,
+                throwOnInvalidObject: false,
+                updateMetadata: false
+              });
+            } catch (_) {}
+          }
+          break;
+        }
+
         const key = `${foundRef.num} ${foundRef.gen} R`;
         if (replacedSet.has(key)) break;
         replacedSet.add(key);
+        log(`Sanando referencia invalida "${key}" -> null`);
         const { buf, replaced } = replaceInvalidRefWithNull(u8, foundRef.num, foundRef.gen);
         if (replaced === 0) break;
         u8 = buf;
       }
     }
+
     throw new Error('pdf-lib no pudo cargar el PDF tras sanear referencias.');
   }
 
-  // Logica v11.0 probada en escritorio: carga directa con pdf-lib + sustitucion de pagina 1
   async function processPdfWithCanvasPage1(inputBuf) {
     const pdfLib = getPdfLib();
     if (!pdfLib || !pdfLib.PDFDocument) {
@@ -553,20 +597,10 @@
 
     let pdfDoc;
     try {
-      pdfDoc = await pdfLib.PDFDocument.load(inputBuf, {
-        ignoreEncryption: true,
-        throwOnInvalidObject: false,
-        updateMetadata: false
-      });
+      pdfDoc = await loadPdfDocSanitized(inputBuf);
     } catch (e) {
-      warn('pdf-lib fallo directamente, intentando sanear referencias:', e.message);
-      try {
-        const res = await fallbackPdfLibWithRefSanitize(inputBuf);
-        pdfDoc = res.pdfDoc;
-      } catch (e2) {
-        warn('No se pudo cargar en pdf-lib:', e2.message);
-        return inputBuf;
-      }
+      warn('No se pudo cargar el PDF en pdf-lib:', e.message);
+      return inputBuf;
     }
 
     const pageCount = pdfDoc.getPageCount();
@@ -604,7 +638,7 @@
 
     try {
       const out = await pdfDoc.save({ useObjectStreams: false });
-      log(`PDF final guardado por pdf-lib (${out.byteLength} bytes)`);
+      log(`PDF final guardado por pdf-lib (${out.byteLength} bytes, ${pdfDoc.getPageCount()} paginas)`);
       return out.buffer;
     } catch (e) {
       warn('pdfDoc.save fallo:', e.message);
@@ -974,7 +1008,7 @@
   }
 
   function init() {
-    log('Iniciando WuolahBetter v1.1.9');
+    log('Iniciando WuolahBetter v1.2.0');
     installNetworkHooks();
     applyCleanUi();
     registerMenus();
