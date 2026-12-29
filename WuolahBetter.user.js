@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         WuolahBetter
 // @namespace    https://github.com/Alesis124/WuolahBetter
-// @version      1.1.7
-// @description  Mejoras para Wuolah: pipeline hibrido de limpieza de PDF (gulag + naive + qpdf + pdflib), sustitucion garantizada de pagina 1 desde el visor, modo Pro y soporte movil/tablet.
+// @version      1.1.8
+// @description  Mejoras para Wuolah: pipeline hibrido de limpieza de PDF, sustitucion garantizada de pagina 1 desde el visor, modo Pro en cliente, bloqueo de anuncios/analiticas y soporte movil/tablet.
 // @author       Alesis124
 // @license      MIT
 // @homepageURL  https://github.com/Alesis124/WuolahBetter
@@ -12,7 +12,6 @@
 // @match        https://wuolah.com/*
 // @match        https://www.wuolah.com/*
 // @require      https://cdn.jsdelivr.net/npm/pdf-lib@1.17.1/dist/pdf-lib.min.js
-// @require      https://cdn.jsdelivr.net/npm/pako@2.1.0/dist/pako.min.js
 // @resource     qpdf-wasm   https://cdn.jsdelivr.net/npm/@neslinesli93/qpdf-wasm@0.3.1/dist/qpdf.wasm
 // @resource     qpdf-js     https://cdn.jsdelivr.net/npm/@neslinesli93/qpdf-wasm@0.3.1/dist/qpdf.js
 // @resource     gulag-wasm  https://cdn.jsdelivr.net/npm/gulagcleaner_wasm@0.12.2/gulagcleaner_wasm_bg.wasm
@@ -123,6 +122,7 @@
   let lastSeenDocId = null;
   let seenPdfUrls = [];
   let isProcessing = false;
+  let isDownloading = false;
 
   function getPdfLib() {
     try { if (typeof globalThis !== 'undefined' && globalThis['PDFLib']) return globalThis['PDFLib']; } catch (_) {}
@@ -137,9 +137,10 @@
     return u8[0] === 0x25 && u8[1] === 0x50 && u8[2] === 0x44 && u8[3] === 0x46;
   }
 
+  // CORREGIDO: Wuolah solo ofusca los primeros 100 bytes con XOR-27
   function xor27HeaderOnly(buf) {
     const u8 = new Uint8Array(buf);
-    const limit = Math.min(1024, u8.length);
+    const limit = Math.min(100, u8.length);
     for (let i = 0; i < limit; i++) u8[i] ^= 27;
     return u8.buffer;
   }
@@ -149,54 +150,6 @@
     const dec = xor27HeaderOnly(buf);
     if (isPdfBuffer(dec)) return dec;
     return null;
-  }
-
-  function decompressFlateStreams(u8) {
-    try {
-      if (typeof pako === 'undefined') return u8.buffer;
-      const text = new TextDecoder('latin1').decode(u8);
-      const marker = 'stream\r\n';
-      const altMarker = 'stream\n';
-      const endMarker = 'endstream';
-      const outParts = [];
-      let pos = 0;
-
-      while (pos < text.length) {
-        let streamStart = text.indexOf(marker, pos);
-        let markerLen = marker.length;
-        if (streamStart === -1) {
-          streamStart = text.indexOf(altMarker, pos);
-          markerLen = altMarker.length;
-        }
-        if (streamStart === -1) break;
-
-        const dataStart = streamStart + markerLen;
-        const streamEnd = text.indexOf(endMarker, dataStart);
-        if (streamEnd === -1) break;
-
-        outParts.push(u8.slice(pos, dataStart));
-        const compressed = u8.slice(dataStart, streamEnd);
-        try {
-          const decompressed = pako.inflate(compressed);
-          outParts.push(decompressed);
-        } catch (_) {
-          outParts.push(compressed);
-        }
-        pos = streamEnd;
-      }
-      outParts.push(u8.slice(pos));
-
-      const total = outParts.reduce((acc, p) => acc + p.length, 0);
-      const merged = new Uint8Array(total);
-      let offset = 0;
-      for (const p of outParts) {
-        merged.set(p, offset);
-        offset += p.length;
-      }
-      return merged.buffer;
-    } catch (_) {
-      return u8.buffer;
-    }
   }
 
   function replaceInvalidRefWithNull(u8, numStr, genStr) {
@@ -280,6 +233,20 @@
     }
   }
 
+  function registerCapturedPdf(buf, source) {
+    if (!buf || buf.byteLength < 100) return;
+    if (isPdfBuffer(buf)) {
+      capturedPdfBuf = buf.slice(0);
+      log(`PDF valido capturado (${source}), bytes=${buf.byteLength}`);
+      return;
+    }
+    const dec = decodePdfBuffer(buf);
+    if (dec) {
+      capturedPdfBuf = dec;
+      log(`PDF capturado y desofuscado (${source}), bytes=${dec.byteLength}`);
+    }
+  }
+
   function findCdnPdfUrls(docId) {
     const urls = new Set();
     if (docId) {
@@ -341,10 +308,7 @@
               }
               const ct = (res.headers.get('content-type') || '').toLowerCase();
               if (ct.includes('pdf') || /\.pdf(\?|$)/i.test(res.url || url)) {
-                res.clone().arrayBuffer().then(buf => {
-                  const dec = decodePdfBuffer(buf);
-                  if (dec) capturedPdfBuf = dec;
-                }).catch(() => {});
+                res.clone().arrayBuffer().then(buf => registerCapturedPdf(buf, 'fetch')).catch(() => {});
               }
             } catch (_) {}
           }).catch(() => {});
@@ -377,13 +341,9 @@
               const ct = (this.getResponseHeader('content-type') || '').toLowerCase();
               if (ct.includes('pdf') || /\.pdf(\?|$)/i.test(u)) {
                 if (this.response instanceof ArrayBuffer) {
-                  const dec = decodePdfBuffer(this.response);
-                  if (dec) capturedPdfBuf = dec;
+                  registerCapturedPdf(this.response, 'xhr');
                 } else if (this.response instanceof Blob) {
-                  this.response.arrayBuffer().then(b => {
-                    const dec = decodePdfBuffer(b);
-                    if (dec) capturedPdfBuf = dec;
-                  }).catch(() => {});
+                  this.response.arrayBuffer().then(b => registerCapturedPdf(b, 'xhr-blob')).catch(() => {});
                 }
               }
             } catch (_) {}
@@ -392,6 +352,24 @@
         };
         XHR.prototype.__wuolahBetterHooked = true;
         log('Hook XHR instalado');
+      }
+    } catch (_) {}
+
+    // Captura pasiva de createObjectURL SIN romper el visor (como en v11.0)
+    try {
+      const origCreate = pageWin.URL.createObjectURL.bind(pageWin.URL);
+      if (!origCreate.__wuolahBetterHooked) {
+        const wrappedCreate = function (obj) {
+          try {
+            if (!isDownloading && obj instanceof pageWin.Blob && obj.type === 'application/octet-stream') {
+              obj.arrayBuffer().then(buf => registerCapturedPdf(buf, 'createObjectURL')).catch(() => {});
+            }
+          } catch (_) {}
+          return origCreate(obj);
+        };
+        wrappedCreate.__wuolahBetterHooked = true;
+        pageWin.URL.createObjectURL = wrappedCreate;
+        log('Hook createObjectURL instalado');
       }
     } catch (_) {}
   }
@@ -750,10 +728,9 @@
     safeUnlink(qpdf, outPath);
 
     try {
-      const decompressed = decompressFlateStreams(new Uint8Array(decodedBuf));
-      qpdf.FS.writeFile(inPath, new Uint8Array(decompressed));
+      qpdf.FS.writeFile(inPath, new Uint8Array(decodedBuf));
       try {
-        qpdf.callMain([inPath, '--pages', '.', '1-z', '--', outPath]);
+        qpdf.callMain([inPath, outPath]);
       } catch (e) {
         warn('qpdf-wasm excepcion:', e);
       }
@@ -770,7 +747,6 @@
     }
   }
 
-  // Crea un PDF de 1 pagina a partir del PNG del canvas (nunca falla porque es un doc nuevo)
   async function createCanvasPdfBuffer(pngBytes, width, height) {
     const pdfLib = getPdfLib();
     if (!pdfLib || !pdfLib.PDFDocument) return null;
@@ -782,7 +758,6 @@
     return bytes.buffer;
   }
 
-  // Empalma canvas.pdf (pagina 1) + rest.pdf (paginas 2-z) usando qpdf-wasm
   async function mergeCanvasWithRest(canvasBuf, restBuf) {
     const qpdf = await initQpdf();
     const canvasPath = '/canvas.pdf';
@@ -865,9 +840,6 @@
     throw new Error('pdf-lib no pudo cargar el PDF tras sanear referencias.');
   }
 
-  // =========================================================================
-  // SUSTITUCION DE PAGINA 1 (v1.1.7 con respaldo qpdf merge)
-  // =========================================================================
   async function processPdfWithCanvasPage1(inputBuf) {
     const pdfLib = getPdfLib();
     if (!pdfLib || !pdfLib.PDFDocument) {
@@ -875,7 +847,6 @@
       return inputBuf;
     }
 
-    // 1) Capturar canvas y PNG primero
     let pngBytes = null;
     let canvasWidth = 595.28;
     let canvasHeight = 841.89;
@@ -896,15 +867,16 @@
       }
     }
 
-    // 2) Intentar modificar directamente con pdf-lib SIN throwOnInvalidObject: false
+    // 1) Intento directo con pdf-lib
     try {
-      let pdfDoc = await pdfLib.PDFDocument.load(inputBuf, {
+      const pdfDoc = await pdfLib.PDFDocument.load(inputBuf, {
         ignoreEncryption: true,
+        throwOnInvalidObject: false,
         updateMetadata: false
       });
 
       const pageCount = pdfDoc.getPageCount();
-      log(`PDF cargado en pdf-lib (estricto): ${pageCount} paginas`);
+      log(`PDF cargado en pdf-lib: ${pageCount} paginas`);
 
       if (pngBytes && pageCount >= 1) {
         const oldPage = pdfDoc.getPage(0);
@@ -916,36 +888,17 @@
         pdfDoc.removePage(0);
         const newPage = pdfDoc.insertPage(0, [width, height]);
         newPage.drawImage(pngImage, { x: 0, y: 0, width, height });
-        log('Pagina 1 reemplazada con pdf-lib directo.');
+        log('Pagina 1 reemplazada con pdf-lib.');
       }
 
       const out = await pdfDoc.save({ useObjectStreams: false });
       log(`PDF final guardado por pdf-lib (${out.byteLength} bytes)`);
       return out.buffer;
     } catch (e) {
-      warn('pdf-lib directo fallo (se intentara reparacion/merge):', e.message);
+      warn('pdf-lib directo fallo, probando qpdf merge:', e.message);
     }
 
-    // 3) Obtener dimensiones aproximadas de pagina 1 incluso si pdf-lib falla al guardar
-    try {
-      const probeDoc = await pdfLib.PDFDocument.load(inputBuf, {
-        ignoreEncryption: true,
-        throwOnInvalidObject: false,
-        updateMetadata: false
-      });
-      if (probeDoc.getPageCount() >= 1) {
-        const sz = probeDoc.getPage(0).getSize();
-        if (sz && sz.width > 0 && sz.height > 0) {
-          canvasWidth = sz.width;
-          canvasHeight = sz.height;
-        }
-      }
-    } catch (_) {
-      canvasHeight = 841.89;
-      canvasWidth = Math.round(841.89 * canvasAspect);
-    }
-
-    // 4) Plan B: crear canvas.pdf nuevo + empalmar con qpdf-wasm
+    // 2) Respaldo con qpdf merge
     if (pngBytes) {
       try {
         const canvasBuf = await createCanvasPdfBuffer(pngBytes, canvasWidth, canvasHeight);
@@ -957,11 +910,11 @@
           }
         }
       } catch (e) {
-        warn('Plan B (canvas + qpdf merge) fallo:', e.message);
+        warn('Respaldo qpdf merge fallo:', e.message);
       }
     }
 
-    // 5) Plan C: sanear referencias y reintentar pdf-lib
+    // 3) Respaldo saneando referencias
     try {
       const res = await fallbackPdfLibWithRefSanitize(inputBuf);
       const pdfDoc = res.pdfDoc;
@@ -979,18 +932,14 @@
       log(`PDF final guardado por pdf-lib saneado (${out.byteLength} bytes)`);
       return out.buffer;
     } catch (e2) {
-      warn('Plan C (pdf-lib saneado) fallo:', e2.message);
+      warn('Respaldo saneado fallo:', e2.message);
     }
 
     warn('No se pudo incrustar pagina 1; se devuelve el buffer del pipeline.');
     return inputBuf;
   }
 
-  // =========================================================================
-  // PIPELINE HIBRIDO DE LIMPIEZA
-  // =========================================================================
   async function runHybridPipeline(decodedBuf) {
-    // 1) GulagCleaner normal
     if (cleanMethod === 'hybrid' || cleanMethod === 'gulag') {
       const ok = await initGulagWasm();
       if (ok) {
@@ -1006,7 +955,6 @@
       }
     }
 
-    // 2) GulagCleaner force_naive
     if (cleanMethod === 'hybrid' || cleanMethod === 'naive') {
       const ok = await initGulagWasm();
       if (ok) {
@@ -1022,7 +970,6 @@
       }
     }
 
-    // 3) qpdf-wasm
     try {
       const repaired = await repairWithQpdf(decodedBuf);
       if (repaired) {
@@ -1033,12 +980,12 @@
       warn('qpdf-wasm fallo en pipeline:', e.message);
     }
 
-    // 4) pdf-lib
     try {
       const pdfLib = getPdfLib();
       if (pdfLib && pdfLib.PDFDocument) {
         const pdfDoc = await pdfLib.PDFDocument.load(decodedBuf, {
           ignoreEncryption: true,
+          throwOnInvalidObject: false,
           updateMetadata: false
         });
         if (pdfDoc.getPageCount() > 0) {
@@ -1050,7 +997,6 @@
       warn('pdf-lib fallo en pipeline:', e.message);
     }
 
-    // 5) Original desofuscado
     log('Pipeline: usando PDF desofuscado original');
     return { buf: decodedBuf, source: 'original' };
   }
@@ -1238,22 +1184,36 @@
     window.addEventListener('resize', () => applySavedButtonPosition(btn));
   }
 
+  // CORREGIDO: evitar cuelgue con blob: en GM_download y añadir timeout de seguridad
   function triggerGMDownload(url, filename) {
     return new Promise((resolve) => {
+      if (!url || url.startsWith('blob:')) {
+        resolve(false);
+        return;
+      }
+      let settled = false;
+      const done = (ok) => {
+        if (!settled) {
+          settled = true;
+          resolve(ok);
+        }
+      };
+      const timer = setTimeout(() => done(false), 2500);
       try {
         if (typeof GM_download === 'function') {
           GM_download({
             url,
             name: filename,
             saveAs: false,
-            onload: () => resolve(true),
-            onerror: () => resolve(false),
-            ontimeout: () => resolve(false),
+            onload: () => { clearTimeout(timer); done(true); },
+            onerror: () => { clearTimeout(timer); done(false); },
+            ontimeout: () => { clearTimeout(timer); done(false); },
           });
           return;
         }
       } catch (_) {}
-      resolve(false);
+      clearTimeout(timer);
+      done(false);
     });
   }
 
@@ -1286,6 +1246,7 @@
       }
     }
 
+    isDownloading = true;
     const a = document.createElement('a');
     a.href = url;
     a.download = filename;
@@ -1293,6 +1254,8 @@
     a.style.display = 'none';
     document.body.appendChild(a);
     a.click();
+    isDownloading = false;
+
     setTimeout(() => {
       try { a.remove(); } catch (_) {}
       try { URL.revokeObjectURL(url); } catch (_) {}
@@ -1424,7 +1387,7 @@
   }
 
   function init() {
-    log('Iniciando WuolahBetter v1.1.7');
+    log('Iniciando WuolahBetter v1.1.8');
     installNetworkHooks();
     applyCleanUi();
     registerMenus();
