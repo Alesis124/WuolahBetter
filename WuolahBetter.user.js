@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         WuolahBetter
 // @namespace    https://github.com/Alesis124/WuolahBetter
-// @version      1.2.4
+// @version      1.2.5
 // @description  Mejoras para Wuolah: descarga y reparacion de PDF (PC y movil), pagina 1 del visor, modo Pro en cliente, bloqueo de anuncios/analiticas.
 // @author       Alesis124
 // @license      MIT
@@ -142,7 +142,7 @@
   }
 
   function xor27WithLimit(buf, limit) {
-    const u8 = new Uint8Array(buf);
+    const u8 = new Uint8Array(buf.slice(0));
     const n = Math.min(limit, u8.length);
     for (let i = 0; i < n; i++) u8[i] ^= 27;
     return u8;
@@ -176,7 +176,7 @@
 
     // 3) Si los primeros 5 bytes ya eran %PDF- pero el cuerpo estaba ofuscado, XOR solo 5..1024
     if (isPdfBuffer(buf)) {
-      const decBody = new Uint8Array(buf);
+      const decBody = new Uint8Array(buf.slice(0));
       const limit = Math.min(1024, decBody.length);
       for (let i = 5; i < limit; i++) decBody[i] ^= 27;
       if (isPdfBuffer(decBody.buffer) && looksLikeValidPdfBody(decBody)) {
@@ -713,6 +713,34 @@
   // =========================================================================
   // PDF-LIB CON SANEAMIENTO SEGURO (sin destruir 2 0 R)
   // =========================================================================
+  // v1.2.5: si falta el objeto /Pages (pasa tras GulagCleaner), se reconstruye
+  // a partir de las paginas que siguen en el archivo.
+  function reconstruirIndicePaginas(pdfDoc, pdfLib) {
+    const { PDFName, PDFDict, PDFPageLeaf, PDFPageTree, PDFNumber, PDFRef, PDFNull } = pdfLib;
+    const ctx = pdfDoc.context;
+    const refPages = pdfDoc.catalog.get(PDFName.of('Pages'));
+    if (ctx.lookup(refPages) instanceof PDFDict) return 0;
+
+    const hojas = ctx.enumerateIndirectObjects()
+      .filter(([, obj]) => obj instanceof PDFPageLeaf)
+      .sort(([a], [b]) => a.objectNumber - b.objectNumber);
+    if (!hojas.length) return 0;
+
+    const arbol = PDFPageTree.withContext(ctx);
+    hojas.forEach(([ref]) => arbol.Kids().push(ref));
+    arbol.set(PDFName.of('Count'), PDFNumber.of(hojas.length));
+    ctx.assign(refPages, arbol);
+
+    // Rellena los huecos de numeracion para evitar errores de XRef
+    for (let n = 1; n <= ctx.largestObjectNumber; n++) {
+      const ref = PDFRef.of(n);
+      if (!ctx.lookup(ref)) ctx.assign(ref, PDFNull);
+    }
+    ctx.trailerInfo.Info = undefined;
+    log(`Indice de paginas reconstruido: ${hojas.length} paginas`);
+    return hojas.length;
+  }
+
   async function loadPdfDocSanitized(decodedBuf) {
     const pdfLib = getPdfLib();
     if (!pdfLib || !pdfLib.PDFDocument) throw new Error('pdf-lib no esta disponible.');
@@ -770,6 +798,7 @@
 
       if (pdfDoc) {
         try {
+          reconstruirIndicePaginas(pdfDoc, pdfLib);
           const count = pdfDoc.getPageCount();
           if (count > 0) {
             return pdfDoc;
@@ -833,8 +862,9 @@
             const oldPage = pdfDoc.getPage(0);
             const size = oldPage.getSize();
             if (size && size.width > 0 && size.height > 0) {
-              width = size.width;
-              height = size.height;
+              const girada = oldPage.getRotation().angle % 180 !== 0;
+              width = girada ? size.height : size.width;
+              height = girada ? size.width : size.height;
             }
           } catch (_) {}
 
@@ -1076,7 +1106,7 @@
     setTimeout(() => {
       try { a.remove(); } catch (_) {}
       try { URL.revokeObjectURL(url); } catch (_) {}
-    }, 15000);
+    }, 10 * 60 * 1000);
 
     log(`Descarga lanzada: ${filename}`);
   }
@@ -1193,7 +1223,7 @@
   }
 
   function init() {
-    log('Iniciando WuolahBetter v1.2.4');
+    log('Iniciando WuolahBetter v1.2.5');
     installNetworkHooks();
     applyCleanUi();
     registerMenus();
