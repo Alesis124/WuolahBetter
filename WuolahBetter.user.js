@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         WuolahBetter
 // @namespace    https://github.com/Alesis124/WuolahBetter
-// @version      1.1.4
+// @version      1.1.5
 // @description  Mejoras para Wuolah: descarga y reparacion de PDF (qpdf-wasm + pdf-lib), modo Pro en cliente, bloqueo de anuncios/analiticas y soporte movil/tablet.
 // @author       Alesis124
 // @license      MIT
@@ -129,18 +129,37 @@
     return u8[0] === 0x25 && u8[1] === 0x50 && u8[2] === 0x44 && u8[3] === 0x46;
   }
 
-  function xor27HeaderOnly(buf) {
-    const u8 = new Uint8Array(buf);
-    const limit = Math.min(1024, u8.length);
-    for (let i = 0; i < limit; i++) u8[i] ^= 27;
-    return u8.buffer;
-  }
-
+  // Desofusca SOLO los bytes de cabecera necesarios, sin corromper objetos como "2 0 R"
   function decodePdfBuffer(buf) {
+    if (!buf || buf.byteLength < 5) return null;
     if (isPdfBuffer(buf)) return buf;
-    const dec = xor27HeaderOnly(buf);
-    if (isPdfBuffer(dec)) return dec;
-    return null;
+
+    const u8 = new Uint8Array(buf);
+    const first5 = u8.slice(0, 5);
+    for (let i = 0; i < 5; i++) first5[i] ^= 27;
+
+    if (!(first5[0] === 0x25 && first5[1] === 0x50 && first5[2] === 0x44 && first5[3] === 0x46)) {
+      return null;
+    }
+
+    const out = new Uint8Array(u8);
+    const isPlainVersion = (u8[5] >= 0x31 && u8[5] <= 0x39 && u8[6] === 0x2E);
+
+    if (isPlainVersion) {
+      for (let i = 0; i < 5; i++) out[i] ^= 27;
+      return out.buffer;
+    }
+
+    for (let i = 5; i < 64 && i < out.length; i++) {
+      const dec = u8[i] ^ 27;
+      out[i] = dec;
+      if (dec === 0x0A || dec === 0x0D) {
+        return out.buffer;
+      }
+    }
+
+    for (let i = 0; i < 16 && i < out.length; i++) out[i] ^= 27;
+    return out.buffer;
   }
 
   function replaceInvalidRefWithNull(u8, numStr, genStr) {
@@ -320,7 +339,8 @@
               const ct = (res.headers.get('content-type') || '').toLowerCase();
               if (ct.includes('pdf') || /\.pdf(\?|$)/i.test(res.url || url)) {
                 res.clone().arrayBuffer().then(buf => {
-                  if (isPdfBuffer(buf)) capturedPdfBuf = buf;
+                  const dec = decodePdfBuffer(buf);
+                  if (dec) capturedPdfBuf = dec;
                 }).catch(() => {});
               }
             } catch (_) {}
@@ -358,11 +378,13 @@
               const u = this.__wbUrl || '';
               const ct = (this.getResponseHeader('content-type') || '').toLowerCase();
               if (ct.includes('pdf') || /\.pdf(\?|$)/i.test(u)) {
-                if (this.response instanceof ArrayBuffer && isPdfBuffer(this.response)) {
-                  capturedPdfBuf = this.response.slice(0);
+                if (this.response instanceof ArrayBuffer) {
+                  const dec = decodePdfBuffer(this.response);
+                  if (dec) capturedPdfBuf = dec;
                 } else if (this.response instanceof Blob) {
                   this.response.arrayBuffer().then(b => {
-                    if (isPdfBuffer(b)) capturedPdfBuf = b;
+                    const dec = decodePdfBuffer(b);
+                    if (dec) capturedPdfBuf = dec;
                   }).catch(() => {});
                 }
               }
@@ -1186,7 +1208,7 @@
   }
 
   function init() {
-    log('Iniciando WuolahBetter v1.1.4');
+    log('Iniciando WuolahBetter v1.1.5');
     installNetworkHooks();
     applyCleanUi();
     registerMenus();
