@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         WuolahBetter
 // @namespace    https://github.com/Alesis124/WuolahBetter
-// @version      1.0.2
-// @description  Mejoras para Wuolah, procesamiento y reparación de PDF, personalización de interfaz y privacidad.
+// @version      1.1.0
+// @description  Mejoras para Wuolah, procesamiento y reparación de PDF, personalización de interfaz y privacidad. Compatible con escritorio, tablet y móvil.
 // @author       Alesis124
 // @license      MIT
 // @homepageURL  https://github.com/Alesis124/WuolahBetter
@@ -67,8 +67,15 @@
   const CONFIG_KEY_NO_UI_ADS = 'wuolah_better_no_ui_ads';
   const CONFIG_KEY_CLEAN_UI = 'wuolah_better_clean_ui';
   const CONFIG_KEY_COPY_PAGE1 = 'wuolah_better_copy_page1_canvas';
+  const CONFIG_KEY_BTN_POS = 'wuolah_better_button_pos';
 
   const MAX_QPDF_SIZE = 150 * 1024 * 1024;
+  const QPDF_WASM_CDN = 'https://cdn.jsdelivr.net/npm/@neslinesli93/qpdf-wasm@0.3.1/dist/qpdf.wasm';
+
+  const isTouchDevice = ('ontouchstart' in window) || navigator.maxTouchPoints > 0;
+  const isMobileUA = /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(navigator.userAgent);
+  const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  const isMobileOrTablet = isTouchDevice || isMobileUA || Math.min(window.innerWidth, window.innerHeight) < 768;
 
   const CLEAN_UI_CSS = `
     #social-community { display: none; }
@@ -133,7 +140,6 @@
     return u8[0] === 0x25 && u8[1] === 0x50 && u8[2] === 0x44 && u8[3] === 0x46; // %PDF
   }
 
-  // XOR-27 solo en cabecera (primeros 1024 bytes)
   function xor27HeaderOnly(buf) {
     const u8 = new Uint8Array(buf);
     const limit = Math.min(1024, u8.length);
@@ -146,6 +152,36 @@
     const dec = xor27HeaderOnly(buf);
     if (isPdfBuffer(dec)) return dec;
     return null;
+  }
+
+  // Sustituye referencias invalidas tipo "3 0 R" por "null " manteniendo longitud
+  function replaceInvalidRefWithNull(u8, numStr, genStr) {
+    const target = `${numStr} ${genStr} R`;
+    const repStr = 'null'.padEnd(target.length, ' ');
+    const tBytes = new TextEncoder().encode(target);
+    const rBytes = new TextEncoder().encode(repStr);
+    const out = new Uint8Array(u8);
+    let replaced = 0;
+
+    const isDigit = (b) => b >= 48 && b <= 57;
+    const isAlphaNum = (b) => (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122);
+
+    for (let i = 0; i <= out.length - tBytes.length; i++) {
+      let match = true;
+      for (let j = 0; j < tBytes.length; j++) {
+        if (out[i + j] !== tBytes[j]) { match = false; break; }
+      }
+      if (match) {
+        const prev = i > 0 ? out[i - 1] : 32;
+        const next = i + tBytes.length < out.length ? out[i + tBytes.length] : 32;
+        if (!isDigit(prev) && !isAlphaNum(next)) {
+          out.set(rBytes, i);
+          replaced++;
+          i += tBytes.length - 1;
+        }
+      }
+    }
+    return { buf: out, replaced };
   }
 
   function extractDocIdFromText(text) {
@@ -225,6 +261,7 @@
   }
 
   function installNetworkHooks() {
+    // 1) fetch
     try {
       const origFetch = pageWin.fetch;
       if (origFetch && !origFetch.__wuolahBetterHooked) {
@@ -238,7 +275,6 @@
             const id = extractDocIdFromText(url);
             if (id) lastSeenDocId = id;
 
-            // Bloqueo de analiticas (/v2/events)
             if (noAnalytics && /\/v2\/events(\?|$)/.test(url) && init && init.body) {
               init.body = JSON.stringify({ events: [] });
             }
@@ -250,17 +286,13 @@
               if (!res || !res.ok) return;
               const path = getPathname(res.url || url);
 
-              // Modo Pro en cliente (/v2/me -> isPro: true)
               if (proMode && /^\/v2\/me$/.test(path)) {
                 patchJsonResponse(res, (d) => ({ ...d, isPro: true, isProPlus: true }));
               }
-
-              // Quitar anuncios de interfaz (/v2/a-d-s -> items: [])
               if (noUiAds && /^\/v2\/a-d-s$/.test(path)) {
                 patchJsonResponse(res, () => ({ items: [] }));
               }
 
-              // Captura pasiva si ya viniera un PDF por fetch
               const ct = (res.headers.get('content-type') || '').toLowerCase();
               if (ct.includes('pdf') || /\.pdf(\?|$)/i.test(res.url || url)) {
                 res.clone().arrayBuffer().then(buf => {
@@ -274,11 +306,52 @@
         };
         wrappedFetch.__wuolahBetterHooked = true;
         pageWin.fetch = wrappedFetch;
-        log('Hooks de red instalados (modo Pro / anuncios / analiticas)');
+        log('Hook fetch instalado');
       }
     } catch (e) {
       warn('No se pudo instalar hook fetch:', e);
     }
+
+    // 2) XMLHttpRequest (util en algunos navegadores moviles)
+    try {
+      const XHR = pageWin.XMLHttpRequest;
+      if (XHR && !XHR.prototype.__wuolahBetterHooked) {
+        const origOpen = XHR.prototype.open;
+        const origSend = XHR.prototype.send;
+
+        XHR.prototype.open = function (method, url) {
+          try {
+            this.__wbUrl = String(url || '');
+            registerPdfUrl(this.__wbUrl);
+            const id = extractDocIdFromText(this.__wbUrl);
+            if (id) lastSeenDocId = id;
+          } catch (_) {}
+          return origOpen.apply(this, arguments);
+        };
+
+        XHR.prototype.send = function () {
+          this.addEventListener('load', () => {
+            try {
+              const u = this.__wbUrl || '';
+              const ct = (this.getResponseHeader('content-type') || '').toLowerCase();
+              if (ct.includes('pdf') || /\.pdf(\?|$)/i.test(u)) {
+                if (this.response instanceof ArrayBuffer && isPdfBuffer(this.response)) {
+                  capturedPdfBuf = this.response.slice(0);
+                } else if (this.response instanceof Blob) {
+                  this.response.arrayBuffer().then(b => {
+                    if (isPdfBuffer(b)) capturedPdfBuf = b;
+                  }).catch(() => {});
+                }
+              }
+            } catch (_) {}
+          });
+          return origSend.apply(this, arguments);
+        };
+
+        XHR.prototype.__wuolahBetterHooked = true;
+        log('Hook XHR instalado');
+      }
+    } catch (_) {}
   }
 
   // =========================================================================
@@ -312,6 +385,7 @@
         return GM_getResourceURL(name);
       }
     } catch (_) {}
+    if (name === 'qpdf-wasm') return QPDF_WASM_CDN;
     throw new Error('No se pudo obtener el recurso ' + name);
   }
 
@@ -338,7 +412,13 @@
 
       try {
         if (typeof GM !== 'undefined' && GM && typeof GM.xmlHttpRequest === 'function') {
-          GM.xmlHttpRequest(options);
+          const ret = GM.xmlHttpRequest(options);
+          if (ret && typeof ret.then === 'function') {
+            ret.then(res => {
+              if (res.status >= 200 && res.status < 300) resolve(res.response);
+              else reject(new Error(`HTTP ${res.status}`));
+            }).catch(e => reject(new Error((e && e.error) || 'Error de red')));
+          }
           return;
         }
       } catch (_) {}
@@ -350,7 +430,6 @@
         }
       } catch (_) {}
 
-      // Ultimo recurso: fetch normal (puede fallar por CORS)
       fetch(url, { credentials: 'include' })
         .then(r => r.ok ? r.arrayBuffer() : Promise.reject(new Error(`HTTP ${r.status}`)))
         .then(resolve)
@@ -373,9 +452,16 @@
     return null;
   }
 
-  async function waitForViewerPageCanvas(pageIndex = 0, timeoutMs = 5000) {
+  async function waitForViewerPageCanvas(pageIndex = 0, timeoutMs = null) {
+    const waitMs = timeoutMs || (isMobileOrTablet ? 6500 : 5000);
     const start = Date.now();
-    while (Date.now() - start < timeoutMs) {
+
+    try {
+      const scroller = document.querySelector('.rpv-core__inner-pages');
+      if (scroller && scroller.scrollTop > 0) scroller.scrollTo(0, 0);
+    } catch (_) {}
+
+    while (Date.now() - start < waitMs) {
       const layer =
         document.querySelector(`.rpv-core__page-layer[data-virtual-index="${pageIndex}"]`) ||
         document.querySelector(`[data-testid="core__page-layer-${pageIndex}"]`) ||
@@ -396,13 +482,28 @@
     return null;
   }
 
+  // Reescala el canvas en movil/tablet para ahorrar memoria
+  function getCanvasForExport(canvas) {
+    const maxDim = isMobileOrTablet ? 1400 : 2200;
+    if (canvas.width <= maxDim && canvas.height <= maxDim) return canvas;
+
+    const scale = Math.min(maxDim / canvas.width, maxDim / canvas.height);
+    const tmp = document.createElement('canvas');
+    tmp.width = Math.max(1, Math.round(canvas.width * scale));
+    tmp.height = Math.max(1, Math.round(canvas.height * scale));
+    const ctx = tmp.getContext('2d');
+    ctx.drawImage(canvas, 0, 0, tmp.width, tmp.height);
+    return tmp;
+  }
+
   function canvasToPngBytes(canvas) {
     return new Promise((resolve, reject) => {
       try {
-        canvas.toBlob((blob) => {
+        const exportCanvas = getCanvasForExport(canvas);
+        exportCanvas.toBlob((blob) => {
           if (!blob) {
             try {
-              const dataUrl = canvas.toDataURL('image/png');
+              const dataUrl = exportCanvas.toDataURL('image/png');
               const b64 = dataUrl.split(',')[1];
               const bin = atob(b64);
               const arr = new Uint8Array(bin.length);
@@ -423,35 +524,52 @@
 
   let qpdfModulePromise = null;
 
+  async function createQpdfInstance(wasmUrl) {
+    let qpdfFactory = null;
+    try {
+      if (pageWin && typeof pageWin.createModule === 'function') {
+        qpdfFactory = pageWin.createModule;
+      }
+    } catch (_) {}
+
+    if (!qpdfFactory) {
+      try {
+        if (typeof createModule === 'function') {
+          qpdfFactory = createModule;
+        }
+      } catch (_) {}
+    }
+
+    if (!qpdfFactory) {
+      throw new Error('Modulo qpdf-wasm no disponible.');
+    }
+
+    return await qpdfFactory({
+      locateFile: () => wasmUrl,
+      noInitialRun: true,
+    });
+  }
+
   async function initQpdf() {
     if (qpdfModulePromise) return qpdfModulePromise;
     qpdfModulePromise = (async () => {
-      const wasmUrl = await getResourceUrlSafe('qpdf-wasm');
-
-      let qpdfFactory = null;
+      let resourceUrl = null;
       try {
-        if (pageWin && typeof pageWin.createModule === 'function') {
-          qpdfFactory = pageWin.createModule;
-        }
+        resourceUrl = await getResourceUrlSafe('qpdf-wasm');
       } catch (_) {}
 
-      if (!qpdfFactory) {
+      if (resourceUrl) {
         try {
-          if (typeof createModule === 'function') {
-            qpdfFactory = createModule;
-          }
-        } catch (_) {}
+          const qpdf = await createQpdfInstance(resourceUrl);
+          log('qpdf-wasm inicializado (recurso local)');
+          return qpdf;
+        } catch (e) {
+          warn('Fallo cargando qpdf-wasm local, probando CDN:', e.message);
+        }
       }
 
-      if (!qpdfFactory) {
-        throw new Error('Modulo qpdf-wasm no disponible.');
-      }
-
-      const qpdf = await qpdfFactory({
-        locateFile: () => wasmUrl,
-        noInitialRun: true,
-      });
-      log('qpdf-wasm inicializado');
+      const qpdf = await createQpdfInstance(QPDF_WASM_CDN);
+      log('qpdf-wasm inicializado (CDN fallback)');
       return qpdf;
     })();
     return qpdfModulePromise;
@@ -489,21 +607,83 @@
     return null;
   }
 
+  // Respaldo ligero si qpdf-wasm falla por memoria en movil
+  async function fallbackPdfLibWithRefSanitize(decodedBuf) {
+    const pdfLib = getPdfLib();
+    if (!pdfLib || !pdfLib.PDFDocument) throw new Error('pdf-lib no esta disponible.');
+
+    let u8 = new Uint8Array(decodedBuf);
+    const replacedSet = new Set();
+
+    for (let attempt = 0; attempt < 20; attempt++) {
+      const origError = console.error;
+      const origWarn = console.warn;
+      let foundRef = null;
+
+      console.error = (...args) => {
+        const msg = args.map(String).join(' ');
+        const m = msg.match(/Invalid object ref:\s*(\d+)\s+(\d+)\s+R/i);
+        if (m) foundRef = { num: m[1], gen: m[2] };
+        origError.apply(console, args);
+      };
+      console.warn = (...args) => {
+        const msg = args.map(String).join(' ');
+        const m = msg.match(/Invalid object ref:\s*(\d+)\s+(\d+)\s+R/i);
+        if (m) foundRef = { num: m[1], gen: m[2] };
+        origWarn.apply(console, args);
+      };
+
+      try {
+        const pdfDoc = await pdfLib.PDFDocument.load(u8, {
+          ignoreEncryption: true,
+          throwOnInvalidObject: false,
+          updateMetadata: false
+        });
+        console.error = origError;
+        console.warn = origWarn;
+        return { pdfDoc, sanitizedBuf: u8.buffer };
+      } catch (e) {
+        console.error = origError;
+        console.warn = origWarn;
+        if (!foundRef && e && e.message) {
+          const m = String(e.message).match(/Invalid object ref:\s*(\d+)\s+(\d+)\s+R/i);
+          if (m) foundRef = { num: m[1], gen: m[2] };
+        }
+        if (!foundRef) break;
+        const key = `${foundRef.num} ${foundRef.gen} R`;
+        if (replacedSet.has(key)) break;
+        replacedSet.add(key);
+        const { buf, replaced } = replaceInvalidRefWithNull(u8, foundRef.num, foundRef.gen);
+        if (replaced === 0) break;
+        u8 = buf;
+      }
+    }
+
+    throw new Error('pdf-lib no pudo cargar el PDF tras sanear referencias.');
+  }
+
   async function processPdfWithCanvasPage1(inputBuf) {
     const pdfLib = getPdfLib();
     if (!pdfLib || !pdfLib.PDFDocument) throw new Error('pdf-lib no esta disponible.');
 
-    const pdfDoc = await pdfLib.PDFDocument.load(inputBuf, {
-      ignoreEncryption: true,
-      throwOnInvalidObject: false,
-      updateMetadata: false
-    });
+    let pdfDoc;
+    try {
+      pdfDoc = await pdfLib.PDFDocument.load(inputBuf, {
+        ignoreEncryption: true,
+        throwOnInvalidObject: false,
+        updateMetadata: false
+      });
+    } catch (e) {
+      warn('pdf-lib fallo directamente, intentando sanear referencias:', e.message);
+      const res = await fallbackPdfLibWithRefSanitize(inputBuf);
+      pdfDoc = res.pdfDoc;
+    }
 
     const pageCount = pdfDoc.getPageCount();
     log(`PDF cargado en pdf-lib: ${pageCount} paginas`);
 
     if (copyPage1FromViewer && pageCount >= 1) {
-      const canvas = await waitForViewerPageCanvas(0, 4000);
+      const canvas = await waitForViewerPageCanvas(0);
       if (!canvas) {
         warn('No se encontro el canvas de la pagina 1 en el visor.');
       } else {
@@ -538,7 +718,7 @@
   }
 
   // =========================================================================
-  // Interfaz (boton Descargar + spinner + barra de progreso)
+  // Interfaz (boton Descargar + spinner + barra de progreso + arrastrable)
   // =========================================================================
   function setLoading(loading) {
     isProcessing = loading;
@@ -553,14 +733,76 @@
     }
   }
 
+  function applySavedButtonPosition(btn) {
+    const pos = getStored(CONFIG_KEY_BTN_POS, null);
+    if (!pos || typeof pos.left !== 'number' || typeof pos.top !== 'number') return;
+    const rect = btn.getBoundingClientRect();
+    const maxLeft = Math.max(4, window.innerWidth - rect.width - 4);
+    const maxTop = Math.max(4, window.innerHeight - rect.height - 4);
+    const left = Math.min(Math.max(4, pos.left), maxLeft);
+    const top = Math.min(Math.max(4, pos.top), maxTop);
+    btn.style.left = left + 'px';
+    btn.style.top = top + 'px';
+    btn.style.right = 'auto';
+    btn.style.bottom = 'auto';
+  }
+
+  function makeButtonDraggable(btn) {
+    let dragging = false;
+    let moved = false;
+    let startX = 0, startY = 0;
+    let startLeft = 0, startTop = 0;
+
+    btn.addEventListener('pointerdown', (ev) => {
+      if (btn.disabled) return;
+      dragging = true;
+      moved = false;
+      startX = ev.clientX;
+      startY = ev.clientY;
+      const rect = btn.getBoundingClientRect();
+      startLeft = rect.left;
+      startTop = rect.top;
+      try { btn.setPointerCapture(ev.pointerId); } catch (_) {}
+    });
+
+    btn.addEventListener('pointermove', (ev) => {
+      if (!dragging) return;
+      const dx = ev.clientX - startX;
+      const dy = ev.clientY - startY;
+      if (!moved && Math.hypot(dx, dy) > 6) moved = true;
+      if (!moved) return;
+      ev.preventDefault();
+      const rect = btn.getBoundingClientRect();
+      const left = Math.min(Math.max(4, startLeft + dx), window.innerWidth - rect.width - 4);
+      const top = Math.min(Math.max(4, startTop + dy), window.innerHeight - rect.height - 4);
+      btn.style.left = left + 'px';
+      btn.style.top = top + 'px';
+      btn.style.right = 'auto';
+      btn.style.bottom = 'auto';
+    });
+
+    const endDrag = (ev) => {
+      if (!dragging) return;
+      dragging = false;
+      try { btn.releasePointerCapture(ev.pointerId); } catch (_) {}
+      if (moved) {
+        const rect = btn.getBoundingClientRect();
+        setStored(CONFIG_KEY_BTN_POS, { left: rect.left, top: rect.top });
+      }
+    };
+
+    btn.addEventListener('pointerup', endDrag);
+    btn.addEventListener('pointercancel', endDrag);
+  }
+
   function ensureUI() {
     if (document.getElementById('wuolah-dl-button') || !document.body) return;
 
     const css = `
       #wuolah-dl-button {
         position: fixed !important;
-        bottom: 24px !important;
-        right: 24px !important;
+        bottom: calc(20px + env(safe-area-inset-bottom, 0px)) !important;
+        right: calc(16px + env(safe-area-inset-right, 0px)) !important;
         z-index: 2147483647 !important;
         min-width: 112px !important;
         height: 44px !important;
@@ -580,6 +822,8 @@
         justify-content: center !important;
         box-sizing: border-box !important;
         user-select: none !important;
+        touch-action: none !important;
+        -webkit-tap-highlight-color: transparent !important;
         transition: background 0.15s ease, min-width 0.15s ease, width 0.15s ease, padding 0.15s ease !important;
       }
       #wuolah-dl-button:hover:not(:disabled) {
@@ -591,6 +835,7 @@
       }
       #wuolah-dl-button .btn-label {
         display: inline-block;
+        pointer-events: none;
       }
       #wuolah-dl-button.is-loading {
         min-width: 44px !important;
@@ -609,6 +854,7 @@
         border-radius: 50%;
         animation: wuolah-dl-spin 0.8s linear infinite;
         box-sizing: border-box;
+        pointer-events: none;
       }
       #wuolah-dl-button.is-loading .spinner {
         display: block;
@@ -626,6 +872,7 @@
         z-index: 2147483647 !important;
         background: rgba(30, 136, 229, 0.25) !important;
         overflow: hidden !important;
+        pointer-events: none !important;
       }
       #wuolah-dl-progress::after {
         content: '';
@@ -641,6 +888,23 @@
         0% { left: -40%; }
         100% { left: 100%; }
       }
+      @media (max-width: 600px) {
+        #wuolah-dl-button {
+          height: 40px !important;
+          min-width: 96px !important;
+          font-size: 13px !important;
+          padding: 0 14px !important;
+        }
+        #wuolah-dl-button.is-loading {
+          width: 40px !important;
+          height: 40px !important;
+          min-width: 40px !important;
+        }
+        #wuolah-dl-button .spinner {
+          width: 20px;
+          height: 20px;
+        }
+      }
     `;
 
     const style = document.createElement('style');
@@ -653,7 +917,16 @@
     btn.type = 'button';
     btn.title = 'Descargar PDF';
     btn.innerHTML = '<span class="btn-label">Descargar</span><span class="spinner"></span>';
+
+    let wasDragged = false;
+    btn.addEventListener('pointerdown', () => { wasDragged = false; });
+    btn.addEventListener('pointermove', () => { wasDragged = true; });
+
     btn.addEventListener('click', (ev) => {
+      if (wasDragged) {
+        wasDragged = false;
+        return;
+      }
       ev.preventDefault();
       ev.stopPropagation();
       handleDownloadClick();
@@ -664,6 +937,11 @@
 
     document.body.appendChild(btn);
     document.body.appendChild(bar);
+
+    applySavedButtonPosition(btn);
+    makeButtonDraggable(btn);
+
+    window.addEventListener('resize', () => applySavedButtonPosition(btn));
   }
 
   async function handleDownloadClick() {
@@ -693,7 +971,7 @@
             log('Usando PDF reparado por qpdf-wasm.');
           }
         } catch (e) {
-          warn('qpdf-wasm fallo, se continua con pdf-lib:', e.message);
+          warn('qpdf-wasm fallo (posible limite de memoria en movil), usando respaldo pdf-lib:', e.message);
         }
       }
 
@@ -702,14 +980,22 @@
 
       const blob = new Blob([finalBuf], { type: 'application/pdf' });
       const url = URL.createObjectURL(blob);
+
       const a = document.createElement('a');
       a.href = url;
       a.download = filename;
+      a.rel = 'noopener';
       a.style.display = 'none';
       document.body.appendChild(a);
       a.click();
-      a.remove();
-      setTimeout(() => URL.revokeObjectURL(url), 10000);
+
+      setTimeout(() => {
+        try { a.remove(); } catch (_) {}
+        try { URL.revokeObjectURL(url); } catch (_) {}
+      }, 15000);
+
+      // Liberar referencias pesadas en movil
+      capturedPdfBuf = null;
 
       log(`Descargado: ${filename}`);
     } catch (e) {
@@ -755,10 +1041,22 @@
       setStored(CONFIG_KEY_COPY_PAGE1, copyPage1FromViewer);
       log(`Copiar pagina 1 del visor: ${copyPage1FromViewer ? 'SI' : 'NO'}`);
     });
+
+    GM_registerMenuCommand('Restablecer posicion del boton', () => {
+      setStored(CONFIG_KEY_BTN_POS, null);
+      const btn = document.getElementById('wuolah-dl-button');
+      if (btn) {
+        btn.style.left = '';
+        btn.style.top = '';
+        btn.style.right = '';
+        btn.style.bottom = '';
+      }
+      log('Posicion del boton restablecida');
+    });
   }
 
   function init() {
-    log('Iniciando WuolahBetter v1.0.2');
+    log('Iniciando WuolahBetter v1.1.0 (compatible movil/tablet)');
 
     installNetworkHooks();
     applyCleanUi();
