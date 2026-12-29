@@ -31,6 +31,12 @@ En WuolahBetter combiné parte de ese trabajo con mi proyecto **Wuolah PDF Downl
 
 ## Instalación y uso
 
+**[Guía de Tampermonkey con capturas](instalacion/README.md)** · [Versión en PDF](Guia-Tampermonkey.pdf)
+
+Elige tu dispositivo y comprueba que la extensión funciona con Example Test. La guía incluye el permiso de Chrome y la instalación por URL para evitar que se corte el código al copiarlo en el móvil.
+
+[Ordenador](instalacion/README.md#ordenador) · [Android con Firefox](instalacion/README.md#firefox-android) · [Android con Edge](instalacion/README.md#edge-android) · [iPhone y iPad](instalacion/README.md#safari) · [Solución de problemas](instalacion/README.md#ayuda)
+
 1. Instala [Tampermonkey](https://www.tampermonkey.net/) y habilita la extensión.
 2. Abre el archivo `WuolahBetter.user.js` de la [última versión](https://github.com/Alesis124/WuolahBetter/releases/latest). Revisa los permisos y las opciones de la extensión antes de usarlo.
 3. Abre un documento que tengas permiso para descargar. Espera a que se vea la primera página.
