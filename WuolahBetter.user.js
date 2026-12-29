@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         WuolahBetter
 // @namespace    https://github.com/Alesis124/WuolahBetter
-// @version      1.2.2
+// @version      1.2.3
 // @description  Mejoras para Wuolah: descarga y reparacion de PDF (PC y movil), pagina 1 del visor, modo Pro en cliente, bloqueo de anuncios/analiticas.
 // @author       Alesis124
 // @license      MIT
@@ -679,7 +679,7 @@
   }
 
   // =========================================================================
-  // PDF-LIB CON SANEAMIENTO ESTRICTO DE REFERENCIAS INVALIDAS
+  // PDF-LIB CON SANEAMIENTO REAL DE REFERENCIAS INVALIDAS (v1.2.3)
   // =========================================================================
   async function loadPdfDocSanitized(decodedBuf) {
     const pdfLib = getPdfLib();
@@ -688,53 +688,84 @@
     let u8 = new Uint8Array(decodedBuf);
     const replacedSet = new Set();
 
-    for (let attempt = 0; attempt < 25; attempt++) {
+    for (let attempt = 0; attempt < 30; attempt++) {
       const origError = console.error;
       const origWarn = console.warn;
-      let foundRef = null;
+      const foundRefs = [];
 
-      console.error = (...args) => {
+      const captureRef = (args) => {
         const msg = args.map(String).join(' ');
         const m = msg.match(/Invalid object ref:\s*(\d+)\s+(\d+)\s+R/i);
-        if (m) foundRef = { num: m[1], gen: m[2] };
-        origError.apply(console, args);
+        if (m) foundRefs.push({ num: m[1], gen: m[2] });
       };
-      console.warn = (...args) => {
-        const msg = args.map(String).join(' ');
-        const m = msg.match(/Invalid object ref:\s*(\d+)\s+(\d+)\s+R/i);
-        if (m) foundRef = { num: m[1], gen: m[2] };
-        origWarn.apply(console, args);
-      };
+
+      console.error = (...args) => { captureRef(args); origError.apply(console, args); };
+      console.warn = (...args) => { captureRef(args); origWarn.apply(console, args); };
+
+      let pdfDoc = null;
+      let loadErr = null;
 
       try {
-        // throwOnInvalidObject: true detecta refs rotas en load en lugar de crear undefined
-        const pdfDoc = await pdfLib.PDFDocument.load(u8, {
+        pdfDoc = await pdfLib.PDFDocument.load(u8, {
           ignoreEncryption: true,
-          throwOnInvalidObject: true,
+          throwOnInvalidObject: false,
           updateMetadata: false
         });
-        console.error = origError;
-        console.warn = origWarn;
-        return pdfDoc;
       } catch (e) {
+        loadErr = e;
+        captureRef([e && e.message ? e.message : String(e)]);
+      } finally {
         console.error = origError;
         console.warn = origWarn;
-
-        if (!foundRef && e && e.message) {
-          const m = String(e.message).match(/Invalid object ref:\s*(\d+)\s+(\d+)\s+R/i);
-          if (m) foundRef = { num: m[1], gen: m[2] };
-        }
-        if (!foundRef) break;
-
-        const key = `${foundRef.num} ${foundRef.gen} R`;
-        if (replacedSet.has(key)) break;
-        replacedSet.add(key);
-
-        log(`Sanando referencia invalida "${key}" -> null`);
-        const { buf, replaced } = replaceInvalidRefWithNull(u8, foundRef.num, foundRef.gen);
-        if (replaced === 0) break;
-        u8 = buf;
       }
+
+      // Si se capturo alguna referencia invalida durante la carga, sanear y reintentar SIEMPRE
+      if (foundRefs.length > 0) {
+        let replacedAny = false;
+        for (const ref of foundRefs) {
+          const key = `${ref.num} ${ref.gen} R`;
+          if (replacedSet.has(key)) continue;
+          replacedSet.add(key);
+          const { buf, replaced } = replaceInvalidRefWithNull(u8, ref.num, ref.gen);
+          if (replaced > 0) {
+            log(`Sanando referencia invalida "${key}" -> null (${replaced} veces)`);
+            u8 = buf;
+            replacedAny = true;
+          }
+        }
+        if (replacedAny) continue;
+      }
+
+      if (pdfDoc) {
+        try {
+          const count = pdfDoc.getPageCount();
+          if (count > 0) {
+            return pdfDoc;
+          }
+        } catch (e) {
+          const msg = String(e && e.message ? e.message : e);
+          if (/Expected instance of/i.test(msg)) {
+            let replacedAny = false;
+            for (const [num, gen] of [['3','0'], ['2','0'], ['4','0'], ['5','0'], ['6','0'], ['1','0']]) {
+              const key = `${num} ${gen} R`;
+              if (replacedSet.has(key)) continue;
+              const { buf, replaced } = replaceInvalidRefWithNull(u8, num, gen);
+              if (replaced > 0) {
+                replacedSet.add(key);
+                log(`Sanando referencia comun "${key}" -> null (${replaced} veces)`);
+                u8 = buf;
+                replacedAny = true;
+              }
+            }
+            if (replacedAny) continue;
+          }
+        }
+      }
+
+      if (loadErr) {
+        throw loadErr;
+      }
+      break;
     }
 
     throw new Error('pdf-lib no pudo cargar el PDF tras sanear referencias.');
@@ -1133,7 +1164,7 @@
   }
 
   function init() {
-    log('Iniciando WuolahBetter v1.2.2');
+    log('Iniciando WuolahBetter v1.2.3');
     installNetworkHooks();
     applyCleanUi();
     registerMenus();
