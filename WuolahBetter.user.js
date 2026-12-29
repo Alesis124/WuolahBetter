@@ -130,7 +130,7 @@
     return u8[0] === 0x25 && u8[1] === 0x50 && u8[2] === 0x44 && u8[3] === 0x46;
   }
 
-  // Restaurado: XOR-27 sobre los primeros 1024 bytes para que qpdf --recover lo reconstruya
+  // XOR-27 sobre los primeros 1024 bytes (cabecera y primeros objetos)
   function xor27HeaderOnly(buf) {
     const u8 = new Uint8Array(buf);
     const limit = Math.min(1024, u8.length);
@@ -698,8 +698,8 @@
       qpdf.FS.writeFile(inPath, new Uint8Array(decodedBuf));
 
       try {
-        // Restaurado --recover como primer argumento para reconstruir el PDF
-        qpdf.callMain(['--recover', inPath, outPath]);
+        // CORREGIDO: sin --recover, usando la sintaxis compatible con qpdf-wasm 0.3.1
+        qpdf.callMain([inPath, outPath]);
       } catch (e) {
         warn('qpdf-wasm excepcion:', e);
       }
@@ -710,7 +710,7 @@
       } catch (_) {}
 
       if (fixed && fixed.byteLength > 5 && isPdfBuffer(fixed.buffer)) {
-        log(`qpdf-wasm --recover OK (${fixed.byteLength} bytes)`);
+        log(`qpdf-wasm OK (${fixed.byteLength} bytes)`);
         return fixed.buffer.slice(fixed.byteOffset, fixed.byteOffset + fixed.byteLength);
       }
       return null;
@@ -1057,7 +1057,7 @@
     const blob = new Blob([finalBuf], { type: 'application/pdf' });
     const url = URL.createObjectURL(blob);
 
-    // 1) Intentar GM_download (evita que Android abra el blob en una pestana)
+    // 1) Intentar GM_download
     const gmOk = await triggerGMDownload(url, filename);
     if (gmOk) {
       setTimeout(() => { try { URL.revokeObjectURL(url); } catch (_) {} }, 15000);
