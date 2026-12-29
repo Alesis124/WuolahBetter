@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         WuolahBetter
 // @namespace    https://github.com/Alesis124/WuolahBetter
-// @version      1.0.1
+// @version      1.0.2
 // @description  Mejoras para Wuolah, procesamiento y reparación de PDF, personalización de interfaz y privacidad.
 // @author       Alesis124
 // @license      MIT
@@ -13,12 +13,20 @@
 // @match        https://www.wuolah.com/*
 // @require      https://cdn.jsdelivr.net/npm/pdf-lib@1.17.1/dist/pdf-lib.min.js
 // @require      https://cdn.jsdelivr.net/npm/@neslinesli93/qpdf-wasm@0.3.1/dist/qpdf.js
-// @resource     qpdf-wasm https://cdn.jsdelivr.net/npm/@neslinesli93/qpdf-wasm@0.3.1/dist/qpdf.wasm
+// @resource     qpdf-wasm  https://cdn.jsdelivr.net/npm/@neslinesli93/qpdf-wasm@0.3.1/dist/qpdf.wasm
 // @grant        GM_getValue
 // @grant        GM_setValue
 // @grant        GM_addStyle
 // @grant        GM_registerMenuCommand
+// @grant        GM_xmlhttpRequest
+// @grant        GM.xmlHttpRequest
 // @grant        GM.getResourceUrl
+// @grant        GM_getResourceURL
+// @grant        unsafeWindow
+// @connect      cdn.wuolahstatic.com
+// @connect      wuolahstatic.com
+// @connect      api.wuolah.com
+// @connect      cdn.jsdelivr.net
 // @run-at       document-start
 // ==/UserScript==
 
@@ -52,13 +60,13 @@
   'use strict';
 
   const pageWin = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
-  const LOG_PREFIX = '[WuolahDL]';
+  const LOG_PREFIX = '[WuolahBetter]';
 
-  const CONFIG_KEY_PRO_MODE = 'wuolah_dl_pro_mode';
-  const CONFIG_KEY_NO_ANALYTICS = 'wuolah_dl_no_analytics';
-  const CONFIG_KEY_NO_UI_ADS = 'wuolah_dl_no_ui_ads';
-  const CONFIG_KEY_CLEAN_UI = 'wuolah_dl_clean_ui';
-  const CONFIG_KEY_COPY_PAGE1 = 'wuolah_dl_copy_page1_canvas';
+  const CONFIG_KEY_PRO_MODE = 'wuolah_better_pro_mode';
+  const CONFIG_KEY_NO_ANALYTICS = 'wuolah_better_no_analytics';
+  const CONFIG_KEY_NO_UI_ADS = 'wuolah_better_no_ui_ads';
+  const CONFIG_KEY_CLEAN_UI = 'wuolah_better_clean_ui';
+  const CONFIG_KEY_COPY_PAGE1 = 'wuolah_better_copy_page1_canvas';
 
   const MAX_QPDF_SIZE = 150 * 1024 * 1024;
 
@@ -183,18 +191,22 @@
         urls.add(u);
       }
     }
-    for (const entry of performance.getEntriesByType('resource')) {
-      if (/\.pdf(\?|$)/i.test(entry.name)) {
-        if (!docId || entry.name.includes(`/${docId}/`) || extractDocIdFromText(entry.name) === docId) {
-          urls.add(entry.name);
+    try {
+      for (const entry of performance.getEntriesByType('resource')) {
+        if (/\.pdf(\?|$)/i.test(entry.name)) {
+          if (!docId || entry.name.includes(`/${docId}/`) || extractDocIdFromText(entry.name) === docId) {
+            urls.add(entry.name);
+          }
         }
       }
-    }
+    } catch (_) {}
     if (urls.size === 0) {
       for (const u of seenPdfUrls) urls.add(u);
-      for (const entry of performance.getEntriesByType('resource')) {
-        if (/\.pdf(\?|$)/i.test(entry.name)) urls.add(entry.name);
-      }
+      try {
+        for (const entry of performance.getEntriesByType('resource')) {
+          if (/\.pdf(\?|$)/i.test(entry.name)) urls.add(entry.name);
+        }
+      } catch (_) {}
     }
     return Array.from(urls);
   }
@@ -215,7 +227,7 @@
   function installNetworkHooks() {
     try {
       const origFetch = pageWin.fetch;
-      if (origFetch && !origFetch.__wuolahMergedHooked) {
+      if (origFetch && !origFetch.__wuolahBetterHooked) {
         const wrappedFetch = function (input, init) {
           let url = '';
           try {
@@ -247,12 +259,20 @@
               if (noUiAds && /^\/v2\/a-d-s$/.test(path)) {
                 patchJsonResponse(res, () => ({ items: [] }));
               }
+
+              // Captura pasiva si ya viniera un PDF por fetch
+              const ct = (res.headers.get('content-type') || '').toLowerCase();
+              if (ct.includes('pdf') || /\.pdf(\?|$)/i.test(res.url || url)) {
+                res.clone().arrayBuffer().then(buf => {
+                  if (isPdfBuffer(buf)) capturedPdfBuf = buf;
+                }).catch(() => {});
+              }
             } catch (_) {}
           }).catch(() => {});
 
           return p;
         };
-        wrappedFetch.__wuolahMergedHooked = true;
+        wrappedFetch.__wuolahBetterHooked = true;
         pageWin.fetch = wrappedFetch;
         log('Hooks de red instalados (modo Pro / anuncios / analiticas)');
       }
@@ -281,18 +301,60 @@
   // =========================================================================
   // Descarga de PDF (qpdf-wasm + pdf-lib + canvas pagina 1)
   // =========================================================================
+  async function getResourceUrlSafe(name) {
+    try {
+      if (typeof GM !== 'undefined' && GM && typeof GM.getResourceUrl === 'function') {
+        return await GM.getResourceUrl(name);
+      }
+    } catch (_) {}
+    try {
+      if (typeof GM_getResourceURL === 'function') {
+        return GM_getResourceURL(name);
+      }
+    } catch (_) {}
+    throw new Error('No se pudo obtener el recurso ' + name);
+  }
+
   function gmFetchBuffer(url) {
     return new Promise((resolve, reject) => {
-      GM_xmlhttpRequest({
+      const options = {
         method: 'GET',
         url,
         responseType: 'arraybuffer',
-        onload: (res) => res.status >= 200 && res.status < 300
-          ? resolve(res.response)
-          : reject(new Error(`HTTP ${res.status}`)),
-        onerror: (e) => reject(new Error(e.error || 'Error de red')),
+        onload: (res) => {
+          if (res.status >= 200 && res.status < 300) resolve(res.response);
+          else reject(new Error(`HTTP ${res.status}`));
+        },
+        onerror: (e) => reject(new Error((e && e.error) || 'Error de red')),
         ontimeout: () => reject(new Error('Timeout')),
-      });
+      };
+
+      try {
+        if (typeof GM_xmlhttpRequest === 'function') {
+          GM_xmlhttpRequest(options);
+          return;
+        }
+      } catch (_) {}
+
+      try {
+        if (typeof GM !== 'undefined' && GM && typeof GM.xmlHttpRequest === 'function') {
+          GM.xmlHttpRequest(options);
+          return;
+        }
+      } catch (_) {}
+
+      try {
+        if (pageWin && typeof pageWin.GM_xmlhttpRequest === 'function') {
+          pageWin.GM_xmlhttpRequest(options);
+          return;
+        }
+      } catch (_) {}
+
+      // Ultimo recurso: fetch normal (puede fallar por CORS)
+      fetch(url, { credentials: 'include' })
+        .then(r => r.ok ? r.arrayBuffer() : Promise.reject(new Error(`HTTP ${r.status}`)))
+        .then(resolve)
+        .catch(reject);
     });
   }
 
@@ -364,7 +426,7 @@
   async function initQpdf() {
     if (qpdfModulePromise) return qpdfModulePromise;
     qpdfModulePromise = (async () => {
-      const wasmUrl = await GM.getResourceUrl('qpdf-wasm');
+      const wasmUrl = await getResourceUrlSafe('qpdf-wasm');
 
       let qpdfFactory = null;
       try {
@@ -696,7 +758,7 @@
   }
 
   function init() {
-    log('Iniciando Wuolah PDF Downloader v1.0.0 (fusionado con WuolahExtra)');
+    log('Iniciando WuolahBetter v1.0.2');
 
     installNetworkHooks();
     applyCleanUi();
