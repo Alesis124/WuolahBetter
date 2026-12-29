@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         WuolahBetter
 // @namespace    https://github.com/Alesis124/WuolahBetter
-// @version      1.1.2
+// @version      1.1.3
 // @description  Mejoras para Wuolah: descarga y reparacion de PDF (qpdf-wasm + pdf-lib), modo Pro en cliente, bloqueo de anuncios/analiticas y soporte movil/tablet.
 // @author       Alesis124
 // @license      MIT
@@ -172,13 +172,23 @@
     return { buf: out, replaced };
   }
 
+  // Extrae el ID tanto de /apuntes-pdf-123 como de /document/123-abc o /documents/123
   function extractDocIdFromText(text) {
     if (!text) return null;
     const s = String(text);
-    const m1 = s.match(/apuntes-pdf-(\d+)/i);
-    if (m1) return m1[1];
-    const m2 = s.match(/\/documents\/(\d+)/i);
-    if (m2) return m2[1];
+
+    let m = s.match(/\/(?:views\/)?documents?\/(\d+)/i);
+    if (m) return m[1];
+
+    m = s.match(/-pdf-(\d+)/i);
+    if (m) return m[1];
+
+    m = s.match(/documents\/(\d+)/i);
+    if (m) return m[1];
+
+    m = s.match(/-(\d{5,})(?:[-/?]|$)/);
+    if (m) return m[1];
+
     return null;
   }
 
@@ -188,7 +198,25 @@
       lastSeenDocId = fromUrl;
       return fromUrl;
     }
-    return lastSeenDocId;
+    if (lastSeenDocId) return lastSeenDocId;
+
+    for (const u of seenPdfUrls) {
+      const id = extractDocIdFromText(u);
+      if (id) {
+        lastSeenDocId = id;
+        return id;
+      }
+    }
+
+    for (const el of document.querySelectorAll('a[href*="-pdf-"], a[href*="/document"]')) {
+      const id = extractDocIdFromText(el.getAttribute('href') || el.href);
+      if (id) {
+        lastSeenDocId = id;
+        return id;
+      }
+    }
+
+    return null;
   }
 
   function getDocumentNameFallback(docId) {
@@ -197,7 +225,14 @@
       const t = (el.textContent || '').trim();
       if (/^[^\\/:*?"<>|]{1,120}\.pdf$/i.test(t)) return t;
     }
-    return docId ? `apuntes-${docId}.pdf` : 'documento.pdf';
+
+    // Intentar sacar nombre del titulo de la pagina o del slug
+    const slugMatch = location.pathname.match(/\/([^/]+-pdf-\d+)/i);
+    if (slugMatch && slugMatch[1]) {
+      return slugMatch[1].replace(/-/g, ' ') + '.pdf';
+    }
+
+    return docId ? `apuntes-${docId}.pdf` : 'APUNTES.pdf';
   }
 
   function registerPdfUrl(url) {
@@ -205,25 +240,31 @@
     if (/\.pdf(\?|$)/i.test(url) && !seenPdfUrls.includes(url)) {
       seenPdfUrls.push(url);
       log('URL PDF registrada:', url);
+      const id = extractDocIdFromText(url);
+      if (id) lastSeenDocId = id;
     }
   }
 
   function findCdnPdfUrls(docId) {
     const urls = new Set();
-    for (const u of seenPdfUrls) {
-      if (!docId || u.includes(`/${docId}/`) || extractDocIdFromText(u) === docId) {
-        urls.add(u);
-      }
-    }
-    try {
-      for (const entry of performance.getEntriesByType('resource')) {
-        if (/\.pdf(\?|$)/i.test(entry.name)) {
-          if (!docId || entry.name.includes(`/${docId}/`) || extractDocIdFromText(entry.name) === docId) {
-            urls.add(entry.name);
-          }
+
+    if (docId) {
+      for (const u of seenPdfUrls) {
+        if (u.includes(`/${docId}`) || extractDocIdFromText(u) === docId) {
+          urls.add(u);
         }
       }
-    } catch (_) {}
+      try {
+        for (const entry of performance.getEntriesByType('resource')) {
+          if (/\.pdf(\?|$)/i.test(entry.name)) {
+            if (entry.name.includes(`/${docId}`) || extractDocIdFromText(entry.name) === docId) {
+              urls.add(entry.name);
+            }
+          }
+        }
+      } catch (_) {}
+    }
+
     if (urls.size === 0) {
       for (const u of seenPdfUrls) urls.add(u);
       try {
@@ -232,6 +273,7 @@
         }
       } catch (_) {}
     }
+
     return Array.from(urls);
   }
 
@@ -505,9 +547,6 @@
     });
   }
 
-  // =========================================================================
-  // Carga robusta de qpdf-wasm (compatible Firefox Android / Tampermonkey)
-  // =========================================================================
   let qpdfModulePromise = null;
 
   function extractFactoryFromQpdfText(jsText) {
@@ -543,7 +582,6 @@
   }
 
   async function loadQpdfFactory() {
-    // 1) Intentar variables globales ya presentes
     try {
       if (pageWin && typeof pageWin.createModule === 'function') return pageWin.createModule;
     } catch (_) {}
@@ -551,7 +589,6 @@
       if (typeof createModule === 'function') return createModule;
     } catch (_) {}
 
-    // 2) Intentar cargar qpdf.js como texto desde @resource o CDN y extraer la factoria
     let jsText = null;
     try {
       const localJsUrl = await getResourceUrlSafe('qpdf-js');
@@ -587,7 +624,6 @@
   }
 
   async function loadQpdfWasmBinary() {
-    // 1) Intentar descargar desde CDN como arraybuffer (mas fiable en movil que moz-extension://)
     try {
       const buf = await gmRequest({ url: QPDF_WASM_CDN, responseType: 'arraybuffer' });
       if (buf && buf.byteLength > 1000) return buf;
@@ -595,7 +631,6 @@
       warn('Fallo descargando qpdf.wasm del CDN:', e.message);
     }
 
-    // 2) Intentar via @resource
     try {
       const resUrl = await getResourceUrlSafe('qpdf-wasm');
       const buf = await gmRequest({ url: resUrl, responseType: 'arraybuffer' });
@@ -1018,7 +1053,7 @@
     }
 
     const docId = getCurrentDocId();
-    if (!docId) {
+    if (!docId && !capturedPdfBuf && seenPdfUrls.length === 0) {
       err('No se pudo identificar el documento.');
       return;
     }
@@ -1132,7 +1167,7 @@
   }
 
   function init() {
-    log('Iniciando WuolahBetter v1.1.2');
+    log('Iniciando WuolahBetter v1.1.3');
     installNetworkHooks();
     applyCleanUi();
     registerMenus();
