@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         WuolahBetter
 // @namespace    https://github.com/Alesis124/WuolahBetter
-// @version      1.1.1
-// @description  Mejoras para Wuolah, procesamiento y reparación de PDF, personalización de interfaz y privacidad. Compatible con escritorio, tablet y móvil.
+// @version      1.1.2
+// @description  Mejoras para Wuolah: descarga y reparacion de PDF (qpdf-wasm + pdf-lib), modo Pro en cliente, bloqueo de anuncios/analiticas y soporte movil/tablet.
 // @author       Alesis124
 // @license      MIT
 // @homepageURL  https://github.com/Alesis124/WuolahBetter
@@ -12,8 +12,8 @@
 // @match        https://wuolah.com/*
 // @match        https://www.wuolah.com/*
 // @require      https://cdn.jsdelivr.net/npm/pdf-lib@1.17.1/dist/pdf-lib.min.js
-// @require      https://cdn.jsdelivr.net/npm/@neslinesli93/qpdf-wasm@0.3.1/dist/qpdf.js
 // @resource     qpdf-wasm  https://cdn.jsdelivr.net/npm/@neslinesli93/qpdf-wasm@0.3.1/dist/qpdf.wasm
+// @resource     qpdf-js    https://cdn.jsdelivr.net/npm/@neslinesli93/qpdf-wasm@0.3.1/dist/qpdf.js
 // @grant        GM_getValue
 // @grant        GM_setValue
 // @grant        GM_addStyle
@@ -38,7 +38,7 @@
  * https://github.com/Alesis124/WuolahBetter
  *
  * Autor y mantenimiento: Alesis124
- * Créditos: Pablo Ferreiro (WuolahExtra v1.4.2) - https://github.com/pablouser1/WuolahExtra
+ * Creditos: Pablo Ferreiro (WuolahExtra v1.4.2) - https://github.com/pablouser1/WuolahExtra
  * Licencia MIT.
  * ============================================================
  */
@@ -61,7 +61,8 @@
   const isMobileUA = /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(navigator.userAgent);
   const isMobileOrTablet = isTouchDevice || isMobileUA || Math.min(window.innerWidth, window.innerHeight) < 768;
 
-  const MAX_QPDF_SIZE = isMobileOrTablet ? 15 * 1024 * 1024 : 150 * 1024 * 1024;
+  const MAX_QPDF_SIZE = isMobileOrTablet ? 100 * 1024 * 1024 : 150 * 1024 * 1024;
+  const QPDF_JS_CDN = 'https://cdn.jsdelivr.net/npm/@neslinesli93/qpdf-wasm@0.3.1/dist/qpdf.js';
   const QPDF_WASM_CDN = 'https://cdn.jsdelivr.net/npm/@neslinesli93/qpdf-wasm@0.3.1/dist/qpdf.wasm';
 
   const CLEAN_UI_CSS = `
@@ -362,15 +363,18 @@
       }
     } catch (_) {}
     if (name === 'qpdf-wasm') return QPDF_WASM_CDN;
+    if (name === 'qpdf-js') return QPDF_JS_CDN;
     throw new Error('No se pudo obtener el recurso ' + name);
   }
 
-  function gmFetchBuffer(url) {
+  function gmRequest(options) {
     return new Promise((resolve, reject) => {
-      const options = {
-        method: 'GET',
-        url,
-        responseType: 'arraybuffer',
+      const opts = {
+        method: options.method || 'GET',
+        url: options.url,
+        headers: options.headers || {},
+        data: options.body || null,
+        responseType: options.responseType || 'arraybuffer',
         onload: (res) => {
           if (res.status >= 200 && res.status < 300) resolve(res.response);
           else reject(new Error(`HTTP ${res.status}`));
@@ -381,14 +385,14 @@
 
       try {
         if (typeof GM_xmlhttpRequest === 'function') {
-          GM_xmlhttpRequest(options);
+          GM_xmlhttpRequest(opts);
           return;
         }
       } catch (_) {}
 
       try {
         if (typeof GM !== 'undefined' && GM && typeof GM.xmlHttpRequest === 'function') {
-          const ret = GM.xmlHttpRequest(options);
+          const ret = GM.xmlHttpRequest(opts);
           if (ret && typeof ret.then === 'function') {
             ret.then(res => {
               if (res.status >= 200 && res.status < 300) resolve(res.response);
@@ -401,13 +405,17 @@
 
       try {
         if (pageWin && typeof pageWin.GM_xmlhttpRequest === 'function') {
-          pageWin.GM_xmlhttpRequest(options);
+          pageWin.GM_xmlhttpRequest(opts);
           return;
         }
       } catch (_) {}
 
-      fetch(url, { credentials: 'include' })
-        .then(r => r.ok ? r.arrayBuffer() : Promise.reject(new Error(`HTTP ${r.status}`)))
+      const fetchOpts = { method: opts.method, credentials: 'include' };
+      if (opts.headers) fetchOpts.headers = opts.headers;
+      if (opts.body) fetchOpts.body = opts.body;
+
+      fetch(opts.url, fetchOpts)
+        .then(r => r.ok ? (opts.responseType === 'text' ? r.text() : r.arrayBuffer()) : Promise.reject(new Error(`HTTP ${r.status}`)))
         .then(resolve)
         .catch(reject);
     });
@@ -418,7 +426,7 @@
     for (const url of findCdnPdfUrls(docId)) {
       try {
         log('Descargando desde CDN:', url);
-        const raw = await gmFetchBuffer(url);
+        const raw = await gmRequest({ url, responseType: 'arraybuffer' });
         const decoded = decodePdfBuffer(raw);
         if (decoded) return decoded;
       } catch (e) {
@@ -497,54 +505,124 @@
     });
   }
 
+  // =========================================================================
+  // Carga robusta de qpdf-wasm (compatible Firefox Android / Tampermonkey)
+  // =========================================================================
   let qpdfModulePromise = null;
 
-  async function createQpdfInstance(wasmUrl) {
-    let qpdfFactory = null;
+  function extractFactoryFromQpdfText(jsText) {
+    const wrapped =
+      jsText +
+      '\n; if (typeof createModule === "function") return createModule;' +
+      '\nif (typeof QpdfModule === "function") return QpdfModule;' +
+      '\nif (typeof Module === "function") return Module;' +
+      '\nif (typeof window !== "undefined" && typeof window.createModule === "function") return window.createModule;' +
+      '\nreturn null;';
+    const fn = new Function(wrapped);
+    const res = fn();
+    if (typeof res === 'function') return res;
+    if (typeof pageWin.createModule === 'function') return pageWin.createModule;
+    return null;
+  }
+
+  async function importQpdfFactoryFromText(jsText) {
+    const cleanText = jsText.replace(/\bexport\s+default\s+/g, 'window.createModule = ');
+    const blob = new Blob([cleanText], { type: 'text/javascript' });
+    const blobUrl = URL.createObjectURL(blob);
     try {
-      if (pageWin && typeof pageWin.createModule === 'function') {
-        qpdfFactory = pageWin.createModule;
+      const mod = await import(blobUrl);
+      if (mod) {
+        if (typeof mod.default === 'function') return mod.default;
+        if (typeof mod.createModule === 'function') return mod.createModule;
+        if (typeof pageWin.createModule === 'function') return pageWin.createModule;
+      }
+    } finally {
+      setTimeout(() => URL.revokeObjectURL(blobUrl), 5000);
+    }
+    throw new Error('No se pudo extraer createModule del modulo importado');
+  }
+
+  async function loadQpdfFactory() {
+    // 1) Intentar variables globales ya presentes
+    try {
+      if (pageWin && typeof pageWin.createModule === 'function') return pageWin.createModule;
+    } catch (_) {}
+    try {
+      if (typeof createModule === 'function') return createModule;
+    } catch (_) {}
+
+    // 2) Intentar cargar qpdf.js como texto desde @resource o CDN y extraer la factoria
+    let jsText = null;
+    try {
+      const localJsUrl = await getResourceUrlSafe('qpdf-js');
+      if (localJsUrl && /^https?:/i.test(localJsUrl)) {
+        jsText = await gmRequest({ url: localJsUrl, responseType: 'text' });
       }
     } catch (_) {}
 
-    if (!qpdfFactory) {
+    if (!jsText) {
       try {
-        if (typeof createModule === 'function') {
-          qpdfFactory = createModule;
-        }
-      } catch (_) {}
+        jsText = await gmRequest({ url: QPDF_JS_CDN, responseType: 'text' });
+      } catch (e) {
+        warn('No se pudo descargar qpdf.js desde CDN:', e.message);
+      }
     }
 
-    if (!qpdfFactory) {
-      throw new Error('Modulo qpdf-wasm no disponible.');
+    if (jsText) {
+      try {
+        const factory = extractFactoryFromQpdfText(jsText);
+        if (factory) return factory;
+      } catch (e) {
+        warn('Evaluacion directa de qpdf.js fallo, probando import() con Blob:', e.message);
+      }
+      try {
+        const factory = await importQpdfFactoryFromText(jsText);
+        if (factory) return factory;
+      } catch (e) {
+        warn('import() con Blob tambien fallo:', e.message);
+      }
     }
 
-    return await qpdfFactory({
-      locateFile: () => wasmUrl,
-      noInitialRun: true,
-    });
+    throw new Error('Modulo qpdf-wasm no disponible.');
+  }
+
+  async function loadQpdfWasmBinary() {
+    // 1) Intentar descargar desde CDN como arraybuffer (mas fiable en movil que moz-extension://)
+    try {
+      const buf = await gmRequest({ url: QPDF_WASM_CDN, responseType: 'arraybuffer' });
+      if (buf && buf.byteLength > 1000) return buf;
+    } catch (e) {
+      warn('Fallo descargando qpdf.wasm del CDN:', e.message);
+    }
+
+    // 2) Intentar via @resource
+    try {
+      const resUrl = await getResourceUrlSafe('qpdf-wasm');
+      const buf = await gmRequest({ url: resUrl, responseType: 'arraybuffer' });
+      if (buf && buf.byteLength > 1000) return buf;
+    } catch (e) {
+      warn('Fallo cargando qpdf.wasm desde recurso local:', e.message);
+    }
+
+    return null;
   }
 
   async function initQpdf() {
     if (qpdfModulePromise) return qpdfModulePromise;
     qpdfModulePromise = (async () => {
-      let resourceUrl = null;
-      try {
-        resourceUrl = await getResourceUrlSafe('qpdf-wasm');
-      } catch (_) {}
+      const factory = await loadQpdfFactory();
+      const wasmBinary = await loadQpdfWasmBinary();
 
-      if (resourceUrl) {
-        try {
-          const qpdf = await createQpdfInstance(resourceUrl);
-          log('qpdf-wasm inicializado (recurso local)');
-          return qpdf;
-        } catch (e) {
-          warn('Fallo cargando qpdf-wasm local, probando CDN:', e.message);
-        }
+      if (!wasmBinary) {
+        throw new Error('No se pudo obtener qpdf.wasm');
       }
 
-      const qpdf = await createQpdfInstance(QPDF_WASM_CDN);
-      log('qpdf-wasm inicializado (CDN fallback)');
+      const qpdf = await factory({
+        wasmBinary,
+        noInitialRun: true,
+      });
+
+      log('qpdf-wasm inicializado correctamente');
       return qpdf;
     })();
     return qpdfModulePromise;
@@ -639,7 +717,7 @@
   async function processPdfWithCanvasPage1(inputBuf) {
     const pdfLib = getPdfLib();
     if (!pdfLib || !pdfLib.PDFDocument) {
-      warn('pdf-lib no disponible; se devuelve el PDF desofuscado sin procesar.');
+      warn('pdf-lib no disponible; se devuelve el PDF reparado/desofuscado sin procesar.');
       return inputBuf;
     }
 
@@ -656,7 +734,7 @@
         const res = await fallbackPdfLibWithRefSanitize(inputBuf);
         pdfDoc = res.pdfDoc;
       } catch (e2) {
-        warn('No se pudo cargar en pdf-lib; se devuelve PDF desofuscado tal cual:', e2.message);
+        warn('No se pudo cargar en pdf-lib; se devuelve el PDF tal cual:', e2.message);
         return inputBuf;
       }
     }
@@ -699,7 +777,7 @@
       log(`PDF final guardado por pdf-lib (${out.byteLength} bytes)`);
       return out.buffer;
     } catch (e) {
-      warn('pdfDoc.save fallo en movil; se devuelve PDF desofuscado:', e.message);
+      warn('pdfDoc.save fallo; se devuelve el PDF reparado/desofuscado:', e.message);
       return inputBuf;
     }
   }
@@ -969,8 +1047,17 @@
         log(`Archivo grande (${(decodedBuf.byteLength / 1048576).toFixed(1)} MB): se omite qpdf-wasm.`);
       }
 
-      const finalBuf = await processPdfWithCanvasPage1(workingBuf);
-      const filename = getDocumentNameFallback(docId);
+      let finalBuf;
+      try {
+        finalBuf = await processPdfWithCanvasPage1(workingBuf);
+      } catch (e) {
+        warn('pdf-lib fallo por completo, se usara el buffer reparado/desofuscado:', e.message);
+        finalBuf = workingBuf;
+      }
+
+      const baseName = getDocumentNameFallback(docId).replace(/\.pdf$/i, '');
+      const isUnprocessed = finalBuf === decodedBuf;
+      const filename = isUnprocessed ? `${baseName}_desofuscado.pdf` : `${baseName}.pdf`;
 
       await triggerDownload(finalBuf, filename);
 
@@ -978,6 +1065,14 @@
       log(`Proceso completado: ${filename}`);
     } catch (e) {
       err('Error en descarga:', e);
+      try {
+        const raw = await getPdfBuffer(docId);
+        if (raw) {
+          const fallbackName = getDocumentNameFallback(docId).replace(/\.pdf$/i, '') + '_desofuscado.pdf';
+          await triggerDownload(raw, fallbackName);
+          log('Descargado PDF desofuscado como ultimo recurso.');
+        }
+      } catch (_) {}
     } finally {
       setLoading(false);
     }
@@ -1037,7 +1132,7 @@
   }
 
   function init() {
-    log('Iniciando WuolahBetter v1.1.1 (compatible movil/tablet)');
+    log('Iniciando WuolahBetter v1.1.2');
     installNetworkHooks();
     applyCleanUi();
     registerMenus();
