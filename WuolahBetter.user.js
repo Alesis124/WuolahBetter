@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         WuolahBetter
 // @namespace    https://github.com/Alesis124/WuolahBetter
-// @version      1.2.3
+// @version      1.2.4
 // @description  Mejoras para Wuolah: descarga y reparacion de PDF (PC y movil), pagina 1 del visor, modo Pro en cliente, bloqueo de anuncios/analiticas.
 // @author       Alesis124
 // @license      MIT
@@ -148,15 +148,47 @@
     return u8;
   }
 
+  function looksLikeValidPdfBody(u8) {
+    const checkLen = Math.min(u8.length, 2048);
+    let s = '';
+    for (let i = 5; i < checkLen; i++) {
+      const c = u8[i];
+      s += (c >= 32 && c <= 126) ? String.fromCharCode(c) : ' ';
+    }
+    return /(?:obj|Catalog|Pages|endobj)/.test(s);
+  }
+
+  // CORREGIDO v1.2.4: Wuolah ofusca 1024 bytes con XOR-27
   function decodePdfBuffer(buf) {
     if (!buf || buf.byteLength < 5) return null;
-    if (isPdfBuffer(buf)) return buf;
+    const u8 = new Uint8Array(buf);
 
-    const dec100 = xor27WithLimit(buf, 100);
-    if (isPdfBuffer(dec100.buffer)) return dec100.buffer;
+    // 1) Si ya es %PDF- y el cuerpo parece valido, devolver tal cual (PC createObjectURL)
+    if (isPdfBuffer(buf) && looksLikeValidPdfBody(u8)) {
+      return buf;
+    }
 
+    // 2) XOR-27 sobre los primeros 1024 bytes (cabecera real de Wuolah)
     const dec1024 = xor27WithLimit(buf, 1024);
-    if (isPdfBuffer(dec1024.buffer)) return dec1024.buffer;
+    if (isPdfBuffer(dec1024.buffer) && looksLikeValidPdfBody(dec1024)) {
+      return dec1024.buffer;
+    }
+
+    // 3) Si los primeros 5 bytes ya eran %PDF- pero el cuerpo estaba ofuscado, XOR solo 5..1024
+    if (isPdfBuffer(buf)) {
+      const decBody = new Uint8Array(buf);
+      const limit = Math.min(1024, decBody.length);
+      for (let i = 5; i < limit; i++) decBody[i] ^= 27;
+      if (isPdfBuffer(decBody.buffer) && looksLikeValidPdfBody(decBody)) {
+        return decBody.buffer;
+      }
+    }
+
+    // 4) Respaldo XOR-27 100 bytes por si acaso
+    const dec100 = xor27WithLimit(buf, 100);
+    if (isPdfBuffer(dec100.buffer)) {
+      return dec100.buffer;
+    }
 
     return null;
   }
@@ -244,7 +276,7 @@
 
   function registerCapturedPdf(buf, source) {
     if (!buf || buf.byteLength < 1024) return;
-    const candidate = isPdfBuffer(buf) ? buf : decodePdfBuffer(buf);
+    const candidate = decodePdfBuffer(buf);
     if (!candidate) return;
     if (!isCompletePdfBuffer(candidate)) {
       log(`Ignorado posible chunk parcial (${source}), bytes=${candidate.byteLength}`);
@@ -557,7 +589,7 @@
   }
 
   // =========================================================================
-  // GULAGCLEANER WASM 0.12.2 (solo archivos <= 60 MB)
+  // GULAGCLEANER WASM 0.12.2
   // =========================================================================
   let gulagWasm = undefined;
   let gulagBroken = false;
@@ -679,7 +711,7 @@
   }
 
   // =========================================================================
-  // PDF-LIB CON SANEAMIENTO REAL DE REFERENCIAS INVALIDAS (v1.2.3)
+  // PDF-LIB CON SANEAMIENTO SEGURO (sin destruir 2 0 R)
   // =========================================================================
   async function loadPdfDocSanitized(decodedBuf) {
     const pdfLib = getPdfLib();
@@ -688,7 +720,7 @@
     let u8 = new Uint8Array(decodedBuf);
     const replacedSet = new Set();
 
-    for (let attempt = 0; attempt < 30; attempt++) {
+    for (let attempt = 0; attempt < 25; attempt++) {
       const origError = console.error;
       const origWarn = console.warn;
       const foundRefs = [];
@@ -719,10 +751,10 @@
         console.warn = origWarn;
       }
 
-      // Si se capturo alguna referencia invalida durante la carga, sanear y reintentar SIEMPRE
       if (foundRefs.length > 0) {
         let replacedAny = false;
         for (const ref of foundRefs) {
+          if (ref.num === '2' && ref.gen === '0') continue; // no romper /Pages
           const key = `${ref.num} ${ref.gen} R`;
           if (replacedSet.has(key)) continue;
           replacedSet.add(key);
@@ -745,19 +777,16 @@
         } catch (e) {
           const msg = String(e && e.message ? e.message : e);
           if (/Expected instance of/i.test(msg)) {
-            let replacedAny = false;
-            for (const [num, gen] of [['3','0'], ['2','0'], ['4','0'], ['5','0'], ['6','0'], ['1','0']]) {
-              const key = `${num} ${gen} R`;
-              if (replacedSet.has(key)) continue;
-              const { buf, replaced } = replaceInvalidRefWithNull(u8, num, gen);
+            const key = '3 0 R';
+            if (!replacedSet.has(key)) {
+              const { buf, replaced } = replaceInvalidRefWithNull(u8, '3', '0');
               if (replaced > 0) {
                 replacedSet.add(key);
-                log(`Sanando referencia comun "${key}" -> null (${replaced} veces)`);
+                log(`Sanando pagina 1 invalida "3 0 R" -> null (${replaced} veces)`);
                 u8 = buf;
-                replacedAny = true;
+                continue;
               }
             }
-            if (replacedAny) continue;
           }
         }
       }
@@ -1164,7 +1193,7 @@
   }
 
   function init() {
-    log('Iniciando WuolahBetter v1.2.3');
+    log('Iniciando WuolahBetter v1.2.4');
     installNetworkHooks();
     applyCleanUi();
     registerMenus();
