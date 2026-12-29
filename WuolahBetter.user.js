@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         WuolahBetter
 // @namespace    https://github.com/Alesis124/WuolahBetter
-// @version      1.2.0
-// @description  Mejoras para Wuolah: descarga y reparacion de PDF con pagina 1 del visor, modo Pro en cliente, bloqueo de anuncios/analiticas y soporte movil/tablet.
+// @version      1.2.1
+// @description  Mejoras para Wuolah: descarga y reparacion de PDF completa (PC y movil), pagina 1 del visor, modo Pro en cliente, bloqueo de anuncios/analiticas.
 // @author       Alesis124
 // @license      MIT
 // @homepageURL  https://github.com/Alesis124/WuolahBetter
@@ -125,7 +125,6 @@
     return u8[0] === 0x25 && u8[1] === 0x50 && u8[2] === 0x44 && u8[3] === 0x46;
   }
 
-  // Comprueba que el PDF no sea un chunk parcial (Range request)
   function isCompletePdfBuffer(buf) {
     if (!isPdfBuffer(buf) || buf.byteLength < 1024) return false;
     const u8 = new Uint8Array(buf);
@@ -138,18 +137,50 @@
     return tailStr.includes('%%EOF');
   }
 
-  // CORREGIDO: Wuolah aplica XOR-27 sobre los primeros 1024 bytes
-  function xor27HeaderOnly(buf) {
+  function xor27WithLimit(buf, limit) {
     const u8 = new Uint8Array(buf);
-    const limit = Math.min(1024, u8.length);
-    for (let i = 0; i < limit; i++) u8[i] ^= 27;
-    return u8.buffer;
+    const n = Math.min(limit, u8.length);
+    for (let i = 0; i < n; i++) u8[i] ^= 27;
+    return u8;
   }
 
+  // Comprueba que la estructura basica del PDF (objeto 2 0 / Pages) este intacta
+  function hasValidPdfStructure(u8) {
+    const checkLen = Math.min(u8.length, 4096);
+    let s = '';
+    for (let i = 0; i < checkLen; i++) {
+      const c = u8[i];
+      s += (c >= 32 && c <= 126) ? String.fromCharCode(c) : '\n';
+    }
+    return s.includes('2 0 obj') || s.includes('/Pages') || s.includes('endobj');
+  }
+
+  // Desofuscacion adaptativa: Wuolah usa XOR-27 en los primeros 100 bytes
   function decodePdfBuffer(buf) {
-    if (isPdfBuffer(buf)) return buf;
-    const dec = xor27HeaderOnly(buf);
-    if (isPdfBuffer(dec)) return dec;
+    if (!buf || buf.byteLength < 5) return null;
+
+    // Si ya empieza por %PDF y tiene estructura valida, asumimos que ya esta limpio
+    if (isPdfBuffer(buf)) {
+      const u8 = new Uint8Array(buf);
+      if (hasValidPdfStructure(u8)) return buf;
+    }
+
+    // 1) Intentar 100 bytes (valor real de Wuolah)
+    const dec100 = xor27WithLimit(buf, 100);
+    if (isPdfBuffer(dec100.buffer) && hasValidPdfStructure(dec100)) {
+      return dec100.buffer;
+    }
+
+    // 2) Respaldo 1024 bytes
+    const dec1024 = xor27WithLimit(buf, 1024);
+    if (isPdfBuffer(dec1024.buffer) && hasValidPdfStructure(dec1024)) {
+      return dec1024.buffer;
+    }
+
+    // 3) Si solo cumple la cabecera %PDF
+    if (isPdfBuffer(dec100.buffer)) return dec100.buffer;
+    if (isPdfBuffer(dec1024.buffer)) return dec1024.buffer;
+
     return null;
   }
 
@@ -238,18 +269,8 @@
     if (!buf || buf.byteLength < 1024) return;
     const candidate = isPdfBuffer(buf) ? buf : decodePdfBuffer(buf);
     if (!candidate) return;
-
-    // Ignorar chunks parciales (Range requests) que no contengan %%EOF
-    if (!isCompletePdfBuffer(candidate)) {
-      log(`Ignorado posible chunk parcial (${source}), bytes=${candidate.byteLength}`);
-      return;
-    }
-
-    // No sustituir un PDF capturado grande por uno mas pequeno
-    if (capturedPdfBuf && capturedPdfBuf.byteLength > candidate.byteLength) {
-      return;
-    }
-
+    if (!isCompletePdfBuffer(candidate)) return;
+    if (capturedPdfBuf && capturedPdfBuf.byteLength > candidate.byteLength) return;
     capturedPdfBuf = candidate.slice(0);
     log(`PDF completo capturado (${source}), bytes=${candidate.byteLength}`);
   }
@@ -313,11 +334,6 @@
               if (noUiAds && /^\/v2\/a-d-s$/.test(path)) {
                 patchJsonResponse(res, () => ({ items: [] }));
               }
-              const ct = (res.headers.get('content-type') || '').toLowerCase();
-              const cr = res.headers.get('content-range') || '';
-              if (!cr && (ct.includes('pdf') || /\.pdf(\?|$)/i.test(res.url || url))) {
-                res.clone().arrayBuffer().then(buf => registerCapturedPdf(buf, 'fetch')).catch(() => {});
-              }
             } catch (_) {}
           }).catch(() => {});
           return p;
@@ -343,42 +359,10 @@
           return origOpen.apply(this, arguments);
         };
         XHR.prototype.send = function () {
-          this.addEventListener('load', () => {
-            try {
-              if (this.status === 206) return;
-              const u = this.__wbUrl || '';
-              const ct = (this.getResponseHeader('content-type') || '').toLowerCase();
-              if (ct.includes('pdf') || /\.pdf(\?|$)/i.test(u)) {
-                if (this.response instanceof ArrayBuffer) {
-                  registerCapturedPdf(this.response, 'xhr');
-                } else if (this.response instanceof Blob) {
-                  this.response.arrayBuffer().then(b => registerCapturedPdf(b, 'xhr-blob')).catch(() => {});
-                }
-              }
-            } catch (_) {}
-          });
           return origSend.apply(this, arguments);
         };
         XHR.prototype.__wuolahBetterHooked = true;
         log('Hook XHR instalado');
-      }
-    } catch (_) {}
-
-    // Captura cualquier Blob del visor (sin restringir solo a application/octet-stream)
-    try {
-      const origCreate = pageWin.URL.createObjectURL.bind(pageWin.URL);
-      if (!origCreate.__wuolahBetterHooked) {
-        const wrappedCreate = function (obj) {
-          try {
-            if (!isDownloading && obj instanceof pageWin.Blob && obj.size > 1024) {
-              obj.arrayBuffer().then(buf => registerCapturedPdf(buf, 'createObjectURL')).catch(() => {});
-            }
-          } catch (_) {}
-          return origCreate(obj);
-        };
-        wrappedCreate.__wuolahBetterHooked = true;
-        pageWin.URL.createObjectURL = wrappedCreate;
-        log('Hook createObjectURL instalado');
       }
     } catch (_) {}
   }
@@ -446,37 +430,59 @@
     });
   }
 
+  // Descarga siempre el PDF completo desde CDN para evitar chunks parciales de movil
   async function getPdfBuffer(docId) {
-    // Solo usar capturado si es un PDF completo
-    if (capturedPdfBuf && isCompletePdfBuffer(capturedPdfBuf)) {
-      return capturedPdfBuf.slice(0);
-    }
     for (const url of findCdnPdfUrls(docId)) {
       try {
-        log('Descargando desde CDN:', url);
+        log('Descargando PDF completo desde CDN:', url);
         const raw = await gmRequest({ url, responseType: 'arraybuffer' });
         const decoded = decodePdfBuffer(raw);
         if (decoded) return decoded;
+        warn('El buffer del CDN no parece un PDF valido tras desofuscar');
       } catch (e) {
         log('Fallo en', url, e.message);
       }
     }
+    if (capturedPdfBuf && isCompletePdfBuffer(capturedPdfBuf)) {
+      log('Usando PDF capturado como respaldo');
+      return capturedPdfBuf.slice(0);
+    }
     return null;
   }
 
-  async function waitForViewerPageCanvas(pageIndex = 0, timeoutMs = 5000) {
+  async function waitForViewerPageCanvas(pageIndex = 0, timeoutMs = 6000) {
     const start = Date.now();
+    let scrolled = false;
+
     while (Date.now() - start < timeoutMs) {
-      const layer =
+      let layer =
         document.querySelector(`.rpv-core__page-layer[data-virtual-index="${pageIndex}"]`) ||
         document.querySelector(`[data-testid="core__page-layer-${pageIndex}"]`) ||
-        document.querySelector('.rpv-core__page-layer');
+        (pageIndex === 0 ? document.querySelector('.rpv-core__page-layer') : null);
+
+      if (!layer && !scrolled && pageIndex === 0) {
+        scrolled = true;
+        try {
+          const scroller =
+            document.querySelector('.rpv-core__inner-pages') ||
+            document.querySelector('[data-testid="core__inner-pages"]') ||
+            document.querySelector('.rpv-core__inner-container');
+          if (scroller) scroller.scrollTop = 0;
+          const allLayers = Array.from(document.querySelectorAll('.rpv-core__page-layer'));
+          if (allLayers.length > 0) layer = allLayers[0];
+        } catch (_) {}
+        await new Promise(r => setTimeout(r, 500));
+      }
+
       if (layer) {
         const canvases = Array.from(layer.querySelectorAll('canvas'));
         if (canvases.length > 0) {
           canvases.sort((a, b) => (b.width * b.height) - (a.width * a.height));
           const canvas = canvases[0];
-          if (canvas && canvas.width > 0 && canvas.height > 0) return canvas;
+          if (canvas && canvas.width > 50 && canvas.height > 50) {
+            await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+            return canvas;
+          }
         }
       }
       await new Promise(r => setTimeout(r, 200));
@@ -518,7 +524,6 @@
     });
   }
 
-  // Sanea la referencia rota 3 0 R (u otras) ANTES de cargar con pdf-lib
   async function loadPdfDocSanitized(decodedBuf) {
     const pdfLib = getPdfLib();
     if (!pdfLib || !pdfLib.PDFDocument) throw new Error('pdf-lib no esta disponible.');
@@ -545,7 +550,6 @@
       };
 
       try {
-        // Se usa throwOnInvalidObject: true (por defecto) para detectar refs rotas antes de crear undefined
         const pdfDoc = await pdfLib.PDFDocument.load(u8, {
           ignoreEncryption: true,
           updateMetadata: false
@@ -561,19 +565,7 @@
           const m = String(e.message).match(/Invalid object ref:\s*(\d+)\s+(\d+)\s+R/i);
           if (m) foundRef = { num: m[1], gen: m[2] };
         }
-        if (!foundRef) {
-          // Si falla por otro motivo, probar una vez con throwOnInvalidObject: false
-          if (attempt === 0) {
-            try {
-              return await pdfLib.PDFDocument.load(u8, {
-                ignoreEncryption: true,
-                throwOnInvalidObject: false,
-                updateMetadata: false
-              });
-            } catch (_) {}
-          }
-          break;
-        }
+        if (!foundRef) break;
 
         const key = `${foundRef.num} ${foundRef.gen} R`;
         if (replacedSet.has(key)) break;
@@ -1008,7 +1000,7 @@
   }
 
   function init() {
-    log('Iniciando WuolahBetter v1.2.0');
+    log('Iniciando WuolahBetter v1.2.1');
     installNetworkHooks();
     applyCleanUi();
     registerMenus();
