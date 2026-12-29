@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         WuolahBetter
 // @namespace    https://github.com/Alesis124/WuolahBetter
-// @version      1.1.0
+// @version      1.1.1
 // @description  Mejoras para Wuolah, procesamiento y reparación de PDF, personalización de interfaz y privacidad. Compatible con escritorio, tablet y móvil.
 // @author       Alesis124
 // @license      MIT
@@ -34,25 +34,12 @@
  * ============================================================
  *                       WuolahBetter
  * ============================================================
- *
  * Copyright (c) 2026 Alesis124
  * https://github.com/Alesis124/WuolahBetter
  *
- * Autor y mantenimiento:
- * - Alesis124
- *
- * Créditos:
- * - Pablo Ferreiro, autor original de WuolahExtra v1.4.2.
- * - Este proyecto incorpora y adapta código de WuolahExtra.
- * - https://github.com/pablouser1/WuolahExtra
- *
- * Dependencias:
- * - pdf-lib
- * - qpdf-wasm
- *
- * Licencia MIT. Se conservan los derechos y avisos de
- * copyright correspondientes a los autores originales.
- *
+ * Autor y mantenimiento: Alesis124
+ * Créditos: Pablo Ferreiro (WuolahExtra v1.4.2) - https://github.com/pablouser1/WuolahExtra
+ * Licencia MIT.
  * ============================================================
  */
 
@@ -68,14 +55,14 @@
   const CONFIG_KEY_CLEAN_UI = 'wuolah_better_clean_ui';
   const CONFIG_KEY_COPY_PAGE1 = 'wuolah_better_copy_page1_canvas';
   const CONFIG_KEY_BTN_POS = 'wuolah_better_button_pos';
-
-  const MAX_QPDF_SIZE = 150 * 1024 * 1024;
-  const QPDF_WASM_CDN = 'https://cdn.jsdelivr.net/npm/@neslinesli93/qpdf-wasm@0.3.1/dist/qpdf.wasm';
+  const CONFIG_KEY_USE_SHARE = 'wuolah_better_use_share';
 
   const isTouchDevice = ('ontouchstart' in window) || navigator.maxTouchPoints > 0;
   const isMobileUA = /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(navigator.userAgent);
-  const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
   const isMobileOrTablet = isTouchDevice || isMobileUA || Math.min(window.innerWidth, window.innerHeight) < 768;
+
+  const MAX_QPDF_SIZE = isMobileOrTablet ? 15 * 1024 * 1024 : 150 * 1024 * 1024;
+  const QPDF_WASM_CDN = 'https://cdn.jsdelivr.net/npm/@neslinesli93/qpdf-wasm@0.3.1/dist/qpdf.wasm';
 
   const CLEAN_UI_CSS = `
     #social-community { display: none; }
@@ -121,6 +108,7 @@
   let noUiAds = boolConf(CONFIG_KEY_NO_UI_ADS, true);
   let cleanUi = boolConf(CONFIG_KEY_CLEAN_UI, false);
   let copyPage1FromViewer = boolConf(CONFIG_KEY_COPY_PAGE1, true);
+  let useShareApi = boolConf(CONFIG_KEY_USE_SHARE, false);
 
   let capturedPdfBuf = null;
   let lastSeenDocId = null;
@@ -137,7 +125,7 @@
   function isPdfBuffer(buf) {
     if (!buf || buf.byteLength < 5) return false;
     const u8 = new Uint8Array(buf, 0, 5);
-    return u8[0] === 0x25 && u8[1] === 0x50 && u8[2] === 0x44 && u8[3] === 0x46; // %PDF
+    return u8[0] === 0x25 && u8[1] === 0x50 && u8[2] === 0x44 && u8[3] === 0x46;
   }
 
   function xor27HeaderOnly(buf) {
@@ -154,7 +142,6 @@
     return null;
   }
 
-  // Sustituye referencias invalidas tipo "3 0 R" por "null " manteniendo longitud
   function replaceInvalidRefWithNull(u8, numStr, genStr) {
     const target = `${numStr} ${genStr} R`;
     const repStr = 'null'.padEnd(target.length, ' ');
@@ -247,9 +234,6 @@
     return Array.from(urls);
   }
 
-  // =========================================================================
-  // Hooks de red (adaptados de WuolahExtra: modo Pro, anuncios, analiticas)
-  // =========================================================================
   function getPathname(urlStr) {
     try { return new URL(urlStr, location.origin).pathname; } catch (_) { return urlStr || ''; }
   }
@@ -261,7 +245,6 @@
   }
 
   function installNetworkHooks() {
-    // 1) fetch
     try {
       const origFetch = pageWin.fetch;
       if (origFetch && !origFetch.__wuolahBetterHooked) {
@@ -312,7 +295,6 @@
       warn('No se pudo instalar hook fetch:', e);
     }
 
-    // 2) XMLHttpRequest (util en algunos navegadores moviles)
     try {
       const XHR = pageWin.XMLHttpRequest;
       if (XHR && !XHR.prototype.__wuolahBetterHooked) {
@@ -354,9 +336,6 @@
     } catch (_) {}
   }
 
-  // =========================================================================
-  // Limpieza CSS opcional de WuolahExtra
-  // =========================================================================
   function applyCleanUi() {
     let styleEl = document.getElementById('wuolah-extra-clean-ui');
     if (cleanUi) {
@@ -371,9 +350,6 @@
     }
   }
 
-  // =========================================================================
-  // Descarga de PDF (qpdf-wasm + pdf-lib + canvas pagina 1)
-  // =========================================================================
   async function getResourceUrlSafe(name) {
     try {
       if (typeof GM !== 'undefined' && GM && typeof GM.getResourceUrl === 'function') {
@@ -482,9 +458,8 @@
     return null;
   }
 
-  // Reescala el canvas en movil/tablet para ahorrar memoria
   function getCanvasForExport(canvas) {
-    const maxDim = isMobileOrTablet ? 1400 : 2200;
+    const maxDim = isMobileOrTablet ? 1200 : 2200;
     if (canvas.width <= maxDim && canvas.height <= maxDim) return canvas;
 
     const scale = Math.min(maxDim / canvas.width, maxDim / canvas.height);
@@ -607,7 +582,6 @@
     return null;
   }
 
-  // Respaldo ligero si qpdf-wasm falla por memoria en movil
   async function fallbackPdfLibWithRefSanitize(decodedBuf) {
     const pdfLib = getPdfLib();
     if (!pdfLib || !pdfLib.PDFDocument) throw new Error('pdf-lib no esta disponible.');
@@ -615,7 +589,7 @@
     let u8 = new Uint8Array(decodedBuf);
     const replacedSet = new Set();
 
-    for (let attempt = 0; attempt < 20; attempt++) {
+    for (let attempt = 0; attempt < 15; attempt++) {
       const origError = console.error;
       const origWarn = console.warn;
       let foundRef = null;
@@ -664,7 +638,10 @@
 
   async function processPdfWithCanvasPage1(inputBuf) {
     const pdfLib = getPdfLib();
-    if (!pdfLib || !pdfLib.PDFDocument) throw new Error('pdf-lib no esta disponible.');
+    if (!pdfLib || !pdfLib.PDFDocument) {
+      warn('pdf-lib no disponible; se devuelve el PDF desofuscado sin procesar.');
+      return inputBuf;
+    }
 
     let pdfDoc;
     try {
@@ -675,8 +652,13 @@
       });
     } catch (e) {
       warn('pdf-lib fallo directamente, intentando sanear referencias:', e.message);
-      const res = await fallbackPdfLibWithRefSanitize(inputBuf);
-      pdfDoc = res.pdfDoc;
+      try {
+        const res = await fallbackPdfLibWithRefSanitize(inputBuf);
+        pdfDoc = res.pdfDoc;
+      } catch (e2) {
+        warn('No se pudo cargar en pdf-lib; se devuelve PDF desofuscado tal cual:', e2.message);
+        return inputBuf;
+      }
     }
 
     const pageCount = pdfDoc.getPageCount();
@@ -712,14 +694,16 @@
       }
     }
 
-    const out = await pdfDoc.save({ useObjectStreams: false });
-    log(`PDF final guardado por pdf-lib (${out.byteLength} bytes)`);
-    return out.buffer;
+    try {
+      const out = await pdfDoc.save({ useObjectStreams: false });
+      log(`PDF final guardado por pdf-lib (${out.byteLength} bytes)`);
+      return out.buffer;
+    } catch (e) {
+      warn('pdfDoc.save fallo en movil; se devuelve PDF desofuscado:', e.message);
+      return inputBuf;
+    }
   }
 
-  // =========================================================================
-  // Interfaz (boton Descargar + spinner + barra de progreso + arrastrable)
-  // =========================================================================
   function setLoading(loading) {
     isProcessing = loading;
     const btn = document.getElementById('wuolah-dl-button');
@@ -748,14 +732,14 @@
   }
 
   function makeButtonDraggable(btn) {
-    let dragging = false;
+    let pointerDown = false;
     let moved = false;
     let startX = 0, startY = 0;
     let startLeft = 0, startTop = 0;
 
     btn.addEventListener('pointerdown', (ev) => {
       if (btn.disabled) return;
-      dragging = true;
+      pointerDown = true;
       moved = false;
       startX = ev.clientX;
       startY = ev.clientY;
@@ -766,10 +750,12 @@
     });
 
     btn.addEventListener('pointermove', (ev) => {
-      if (!dragging) return;
+      if (!pointerDown) return;
       const dx = ev.clientX - startX;
       const dy = ev.clientY - startY;
-      if (!moved && Math.hypot(dx, dy) > 6) moved = true;
+      if (!moved && Math.hypot(dx, dy) > 12) {
+        moved = true;
+      }
       if (!moved) return;
       ev.preventDefault();
       const rect = btn.getBoundingClientRect();
@@ -782,8 +768,8 @@
     });
 
     const endDrag = (ev) => {
-      if (!dragging) return;
-      dragging = false;
+      if (!pointerDown) return;
+      pointerDown = false;
       try { btn.releasePointerCapture(ev.pointerId); } catch (_) {}
       if (moved) {
         const rect = btn.getBoundingClientRect();
@@ -793,6 +779,8 @@
 
     btn.addEventListener('pointerup', endDrag);
     btn.addEventListener('pointercancel', endDrag);
+
+    return () => moved;
   }
 
   function ensureUI() {
@@ -826,25 +814,11 @@
         -webkit-tap-highlight-color: transparent !important;
         transition: background 0.15s ease, min-width 0.15s ease, width 0.15s ease, padding 0.15s ease !important;
       }
-      #wuolah-dl-button:hover:not(:disabled) {
-        background: #1565c0 !important;
-      }
-      #wuolah-dl-button:disabled {
-        cursor: wait !important;
-        background: #1565c0 !important;
-      }
-      #wuolah-dl-button .btn-label {
-        display: inline-block;
-        pointer-events: none;
-      }
-      #wuolah-dl-button.is-loading {
-        min-width: 44px !important;
-        width: 44px !important;
-        padding: 0 !important;
-      }
-      #wuolah-dl-button.is-loading .btn-label {
-        display: none;
-      }
+      #wuolah-dl-button:hover:not(:disabled) { background: #1565c0 !important; }
+      #wuolah-dl-button:disabled { cursor: wait !important; background: #1565c0 !important; }
+      #wuolah-dl-button .btn-label { display: inline-block; pointer-events: none; }
+      #wuolah-dl-button.is-loading { min-width: 44px !important; width: 44px !important; padding: 0 !important; }
+      #wuolah-dl-button.is-loading .btn-label { display: none; }
       #wuolah-dl-button .spinner {
         display: none;
         width: 22px;
@@ -856,12 +830,8 @@
         box-sizing: border-box;
         pointer-events: none;
       }
-      #wuolah-dl-button.is-loading .spinner {
-        display: block;
-      }
-      @keyframes wuolah-dl-spin {
-        to { transform: rotate(360deg); }
-      }
+      #wuolah-dl-button.is-loading .spinner { display: block; }
+      @keyframes wuolah-dl-spin { to { transform: rotate(360deg); } }
       #wuolah-dl-progress {
         display: none;
         position: fixed !important;
@@ -889,21 +859,9 @@
         100% { left: 100%; }
       }
       @media (max-width: 600px) {
-        #wuolah-dl-button {
-          height: 40px !important;
-          min-width: 96px !important;
-          font-size: 13px !important;
-          padding: 0 14px !important;
-        }
-        #wuolah-dl-button.is-loading {
-          width: 40px !important;
-          height: 40px !important;
-          min-width: 40px !important;
-        }
-        #wuolah-dl-button .spinner {
-          width: 20px;
-          height: 20px;
-        }
+        #wuolah-dl-button { height: 40px !important; min-width: 96px !important; font-size: 13px !important; padding: 0 14px !important; }
+        #wuolah-dl-button.is-loading { width: 40px !important; height: 40px !important; min-width: 40px !important; }
+        #wuolah-dl-button .spinner { width: 20px; height: 20px; }
       }
     `;
 
@@ -918,17 +876,13 @@
     btn.title = 'Descargar PDF';
     btn.innerHTML = '<span class="btn-label">Descargar</span><span class="spinner"></span>';
 
-    let wasDragged = false;
-    btn.addEventListener('pointerdown', () => { wasDragged = false; });
-    btn.addEventListener('pointermove', () => { wasDragged = true; });
+    const wasMovedFn = makeButtonDraggable(btn);
 
     btn.addEventListener('click', (ev) => {
-      if (wasDragged) {
-        wasDragged = false;
-        return;
-      }
+      if (wasMovedFn()) return;
       ev.preventDefault();
       ev.stopPropagation();
+      log('Clic en boton Descargar detectado');
       handleDownloadClick();
     });
 
@@ -939,13 +893,51 @@
     document.body.appendChild(bar);
 
     applySavedButtonPosition(btn);
-    makeButtonDraggable(btn);
-
     window.addEventListener('resize', () => applySavedButtonPosition(btn));
   }
 
+  async function triggerDownload(finalBuf, filename) {
+    const blob = new Blob([finalBuf], { type: 'application/pdf' });
+
+    if (useShareApi && isMobileOrTablet && typeof navigator.share === 'function') {
+      try {
+        const file = new File([blob], filename, { type: 'application/pdf' });
+        if (!navigator.canShare || navigator.canShare({ files: [file] })) {
+          await navigator.share({ files: [file], title: filename });
+          log('Compartido via Web Share:', filename);
+          return;
+        }
+      } catch (e) {
+        if (e && e.name === 'AbortError') {
+          log('Compartir cancelado por el usuario.');
+          return;
+        }
+        warn('Web Share fallo, usando descarga directa:', e.message);
+      }
+    }
+
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    a.rel = 'noopener';
+    a.style.display = 'none';
+    document.body.appendChild(a);
+    a.click();
+
+    setTimeout(() => {
+      try { a.remove(); } catch (_) {}
+      try { URL.revokeObjectURL(url); } catch (_) {}
+    }, 15000);
+
+    log(`Descarga lanzada: ${filename}`);
+  }
+
   async function handleDownloadClick() {
-    if (isProcessing) return;
+    if (isProcessing) {
+      log('Ya hay una descarga en curso.');
+      return;
+    }
 
     const docId = getCurrentDocId();
     if (!docId) {
@@ -971,33 +963,19 @@
             log('Usando PDF reparado por qpdf-wasm.');
           }
         } catch (e) {
-          warn('qpdf-wasm fallo (posible limite de memoria en movil), usando respaldo pdf-lib:', e.message);
+          warn('qpdf-wasm fallo, continuando con pdf-lib:', e.message);
         }
+      } else {
+        log(`Archivo grande (${(decodedBuf.byteLength / 1048576).toFixed(1)} MB): se omite qpdf-wasm.`);
       }
 
       const finalBuf = await processPdfWithCanvasPage1(workingBuf);
       const filename = getDocumentNameFallback(docId);
 
-      const blob = new Blob([finalBuf], { type: 'application/pdf' });
-      const url = URL.createObjectURL(blob);
+      await triggerDownload(finalBuf, filename);
 
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = filename;
-      a.rel = 'noopener';
-      a.style.display = 'none';
-      document.body.appendChild(a);
-      a.click();
-
-      setTimeout(() => {
-        try { a.remove(); } catch (_) {}
-        try { URL.revokeObjectURL(url); } catch (_) {}
-      }, 15000);
-
-      // Liberar referencias pesadas en movil
       capturedPdfBuf = null;
-
-      log(`Descargado: ${filename}`);
+      log(`Proceso completado: ${filename}`);
     } catch (e) {
       err('Error en descarga:', e);
     } finally {
@@ -1005,16 +983,13 @@
     }
   }
 
-  // =========================================================================
-  // Menu de configuracion y arranque
-  // =========================================================================
   function registerMenus() {
     if (typeof GM_registerMenuCommand !== 'function') return;
 
     GM_registerMenuCommand(`Modo Pro en cliente: ${proMode ? 'SI' : 'NO'}`, () => {
       proMode = !proMode;
       setStored(CONFIG_KEY_PRO_MODE, proMode);
-      log(`Modo Pro: ${proMode ? 'SI' : 'NO'} (recarga la pagina para aplicar)`);
+      log(`Modo Pro: ${proMode ? 'SI' : 'NO'} (recarga la pagina)`);
     });
 
     GM_registerMenuCommand(`Bloquear analiticas: ${noAnalytics ? 'SI' : 'NO'}`, () => {
@@ -1026,7 +1001,7 @@
     GM_registerMenuCommand(`Quitar anuncios de interfaz: ${noUiAds ? 'SI' : 'NO'}`, () => {
       noUiAds = !noUiAds;
       setStored(CONFIG_KEY_NO_UI_ADS, noUiAds);
-      log(`Quitar anuncios de interfaz: ${noUiAds ? 'SI' : 'NO'} (recarga la pagina para aplicar)`);
+      log(`Quitar anuncios de interfaz: ${noUiAds ? 'SI' : 'NO'} (recarga la pagina)`);
     });
 
     GM_registerMenuCommand(`Limpiar distracciones CSS: ${cleanUi ? 'SI' : 'NO'}`, () => {
@@ -1040,6 +1015,12 @@
       copyPage1FromViewer = !copyPage1FromViewer;
       setStored(CONFIG_KEY_COPY_PAGE1, copyPage1FromViewer);
       log(`Copiar pagina 1 del visor: ${copyPage1FromViewer ? 'SI' : 'NO'}`);
+    });
+
+    GM_registerMenuCommand(`Usar menu compartir movil (si falla descarga): ${useShareApi ? 'SI' : 'NO'}`, () => {
+      useShareApi = !useShareApi;
+      setStored(CONFIG_KEY_USE_SHARE, useShareApi);
+      log(`Usar menu compartir movil: ${useShareApi ? 'SI' : 'NO'}`);
     });
 
     GM_registerMenuCommand('Restablecer posicion del boton', () => {
@@ -1056,8 +1037,7 @@
   }
 
   function init() {
-    log('Iniciando WuolahBetter v1.1.0 (compatible movil/tablet)');
-
+    log('Iniciando WuolahBetter v1.1.1 (compatible movil/tablet)');
     installNetworkHooks();
     applyCleanUi();
     registerMenus();
