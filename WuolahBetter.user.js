@@ -20,6 +20,7 @@
 // @grant        GM_registerMenuCommand
 // @grant        GM_xmlhttpRequest
 // @grant        GM.xmlHttpRequest
+// @grant        GM_download
 // @grant        GM.getResourceUrl
 // @grant        GM_getResourceURL
 // @grant        unsafeWindow
@@ -129,37 +130,19 @@
     return u8[0] === 0x25 && u8[1] === 0x50 && u8[2] === 0x44 && u8[3] === 0x46;
   }
 
-  // Desofusca SOLO los bytes de cabecera necesarios, sin corromper objetos como "2 0 R"
-  function decodePdfBuffer(buf) {
-    if (!buf || buf.byteLength < 5) return null;
-    if (isPdfBuffer(buf)) return buf;
-
+  // Restaurado: XOR-27 sobre los primeros 1024 bytes para que qpdf --recover lo reconstruya
+  function xor27HeaderOnly(buf) {
     const u8 = new Uint8Array(buf);
-    const first5 = u8.slice(0, 5);
-    for (let i = 0; i < 5; i++) first5[i] ^= 27;
+    const limit = Math.min(1024, u8.length);
+    for (let i = 0; i < limit; i++) u8[i] ^= 27;
+    return u8.buffer;
+  }
 
-    if (!(first5[0] === 0x25 && first5[1] === 0x50 && first5[2] === 0x44 && first5[3] === 0x46)) {
-      return null;
-    }
-
-    const out = new Uint8Array(u8);
-    const isPlainVersion = (u8[5] >= 0x31 && u8[5] <= 0x39 && u8[6] === 0x2E);
-
-    if (isPlainVersion) {
-      for (let i = 0; i < 5; i++) out[i] ^= 27;
-      return out.buffer;
-    }
-
-    for (let i = 5; i < 64 && i < out.length; i++) {
-      const dec = u8[i] ^ 27;
-      out[i] = dec;
-      if (dec === 0x0A || dec === 0x0D) {
-        return out.buffer;
-      }
-    }
-
-    for (let i = 0; i < 16 && i < out.length; i++) out[i] ^= 27;
-    return out.buffer;
+  function decodePdfBuffer(buf) {
+    if (isPdfBuffer(buf)) return buf;
+    const dec = xor27HeaderOnly(buf);
+    if (isPdfBuffer(dec)) return dec;
+    return null;
   }
 
   function replaceInvalidRefWithNull(u8, numStr, genStr) {
@@ -715,7 +698,8 @@
       qpdf.FS.writeFile(inPath, new Uint8Array(decodedBuf));
 
       try {
-        qpdf.callMain([inPath, outPath]);
+        // Restaurado --recover como primer argumento para reconstruir el PDF
+        qpdf.callMain(['--recover', inPath, outPath]);
       } catch (e) {
         warn('qpdf-wasm excepcion:', e);
       }
@@ -726,7 +710,7 @@
       } catch (_) {}
 
       if (fixed && fixed.byteLength > 5 && isPdfBuffer(fixed.buffer)) {
-        log(`qpdf-wasm reparado OK (${fixed.byteLength} bytes)`);
+        log(`qpdf-wasm --recover OK (${fixed.byteLength} bytes)`);
         return fixed.buffer.slice(fixed.byteOffset, fixed.byteOffset + fixed.byteLength);
       }
       return null;
@@ -1050,15 +1034,45 @@
     window.addEventListener('resize', () => applySavedButtonPosition(btn));
   }
 
+  function triggerGMDownload(url, filename) {
+    return new Promise((resolve) => {
+      try {
+        if (typeof GM_download === 'function') {
+          GM_download({
+            url,
+            name: filename,
+            saveAs: false,
+            onload: () => resolve(true),
+            onerror: () => resolve(false),
+            ontimeout: () => resolve(false),
+          });
+          return;
+        }
+      } catch (_) {}
+      resolve(false);
+    });
+  }
+
   async function triggerDownload(finalBuf, filename) {
     const blob = new Blob([finalBuf], { type: 'application/pdf' });
+    const url = URL.createObjectURL(blob);
 
+    // 1) Intentar GM_download (evita que Android abra el blob en una pestana)
+    const gmOk = await triggerGMDownload(url, filename);
+    if (gmOk) {
+      setTimeout(() => { try { URL.revokeObjectURL(url); } catch (_) {} }, 15000);
+      log(`Descarga lanzada via GM_download: ${filename}`);
+      return;
+    }
+
+    // 2) Menu compartir movil si esta activado
     if (useShareApi && isMobileOrTablet && typeof navigator.share === 'function') {
       try {
         const file = new File([blob], filename, { type: 'application/pdf' });
         if (!navigator.canShare || navigator.canShare({ files: [file] })) {
           await navigator.share({ files: [file], title: filename });
           log('Compartido via Web Share:', filename);
+          setTimeout(() => { try { URL.revokeObjectURL(url); } catch (_) {} }, 5000);
           return;
         }
       } catch (e) {
@@ -1070,7 +1084,7 @@
       }
     }
 
-    const url = URL.createObjectURL(blob);
+    // 3) Respaldo con enlace <a download>
     const a = document.createElement('a');
     a.href = url;
     a.download = filename;
