@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         WuolahBetter
 // @namespace    https://github.com/Alesis124/WuolahBetter
-// @version      1.2.1
-// @description  Mejoras para Wuolah: descarga y reparacion de PDF completa (PC y movil), pagina 1 del visor, modo Pro en cliente, bloqueo de anuncios/analiticas.
+// @version      1.2.2
+// @description  Mejoras para Wuolah: descarga y reparacion de PDF (PC y movil), pagina 1 del visor, modo Pro en cliente, bloqueo de anuncios/analiticas.
 // @author       Alesis124
 // @license      MIT
 // @homepageURL  https://github.com/Alesis124/WuolahBetter
@@ -12,6 +12,7 @@
 // @match        https://wuolah.com/*
 // @match        https://www.wuolah.com/*
 // @require      https://cdn.jsdelivr.net/npm/pdf-lib@1.17.1/dist/pdf-lib.min.js
+// @resource     gulag-wasm  https://cdn.jsdelivr.net/npm/gulagcleaner_wasm@0.12.2/gulagcleaner_wasm_bg.wasm
 // @grant        GM_getValue
 // @grant        GM_setValue
 // @grant        GM_addStyle
@@ -59,6 +60,9 @@
   const isTouchDevice = ('ontouchstart' in window) || navigator.maxTouchPoints > 0;
   const isMobileUA = /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(navigator.userAgent);
   const isMobileOrTablet = isTouchDevice || isMobileUA || Math.min(window.innerWidth, window.innerHeight) < 768;
+
+  const GULAG_WASM_CDN = 'https://cdn.jsdelivr.net/npm/gulagcleaner_wasm@0.12.2/gulagcleaner_wasm_bg.wasm';
+  const MAX_GULAG_SIZE = 60 * 1024 * 1024;
 
   const CLEAN_UI_CSS = `
     #social-community { display: none; }
@@ -144,41 +148,14 @@
     return u8;
   }
 
-  // Comprueba que la estructura basica del PDF (objeto 2 0 / Pages) este intacta
-  function hasValidPdfStructure(u8) {
-    const checkLen = Math.min(u8.length, 4096);
-    let s = '';
-    for (let i = 0; i < checkLen; i++) {
-      const c = u8[i];
-      s += (c >= 32 && c <= 126) ? String.fromCharCode(c) : '\n';
-    }
-    return s.includes('2 0 obj') || s.includes('/Pages') || s.includes('endobj');
-  }
-
-  // Desofuscacion adaptativa: Wuolah usa XOR-27 en los primeros 100 bytes
   function decodePdfBuffer(buf) {
     if (!buf || buf.byteLength < 5) return null;
+    if (isPdfBuffer(buf)) return buf;
 
-    // Si ya empieza por %PDF y tiene estructura valida, asumimos que ya esta limpio
-    if (isPdfBuffer(buf)) {
-      const u8 = new Uint8Array(buf);
-      if (hasValidPdfStructure(u8)) return buf;
-    }
-
-    // 1) Intentar 100 bytes (valor real de Wuolah)
     const dec100 = xor27WithLimit(buf, 100);
-    if (isPdfBuffer(dec100.buffer) && hasValidPdfStructure(dec100)) {
-      return dec100.buffer;
-    }
-
-    // 2) Respaldo 1024 bytes
-    const dec1024 = xor27WithLimit(buf, 1024);
-    if (isPdfBuffer(dec1024.buffer) && hasValidPdfStructure(dec1024)) {
-      return dec1024.buffer;
-    }
-
-    // 3) Si solo cumple la cabecera %PDF
     if (isPdfBuffer(dec100.buffer)) return dec100.buffer;
+
+    const dec1024 = xor27WithLimit(buf, 1024);
     if (isPdfBuffer(dec1024.buffer)) return dec1024.buffer;
 
     return null;
@@ -269,7 +246,10 @@
     if (!buf || buf.byteLength < 1024) return;
     const candidate = isPdfBuffer(buf) ? buf : decodePdfBuffer(buf);
     if (!candidate) return;
-    if (!isCompletePdfBuffer(candidate)) return;
+    if (!isCompletePdfBuffer(candidate)) {
+      log(`Ignorado posible chunk parcial (${source}), bytes=${candidate.byteLength}`);
+      return;
+    }
     if (capturedPdfBuf && capturedPdfBuf.byteLength > candidate.byteLength) return;
     capturedPdfBuf = candidate.slice(0);
     log(`PDF completo capturado (${source}), bytes=${candidate.byteLength}`);
@@ -334,6 +314,11 @@
               if (noUiAds && /^\/v2\/a-d-s$/.test(path)) {
                 patchJsonResponse(res, () => ({ items: [] }));
               }
+              const ct = (res.headers.get('content-type') || '').toLowerCase();
+              const cr = res.headers.get('content-range') || '';
+              if (!cr && (ct.includes('pdf') || ct.includes('octet-stream') || /\.pdf(\?|$)/i.test(res.url || url))) {
+                res.clone().arrayBuffer().then(buf => registerCapturedPdf(buf, 'fetch')).catch(() => {});
+              }
             } catch (_) {}
           }).catch(() => {});
           return p;
@@ -359,10 +344,44 @@
           return origOpen.apply(this, arguments);
         };
         XHR.prototype.send = function () {
+          this.addEventListener('load', () => {
+            try {
+              if (this.status === 206) return;
+              const u = this.__wbUrl || '';
+              const ct = (this.getResponseHeader('content-type') || '').toLowerCase();
+              if (ct.includes('pdf') || ct.includes('octet-stream') || /\.pdf(\?|$)/i.test(u)) {
+                if (this.response instanceof ArrayBuffer) {
+                  registerCapturedPdf(this.response, 'xhr');
+                } else if (this.response instanceof Blob) {
+                  this.response.arrayBuffer().then(b => registerCapturedPdf(b, 'xhr-blob')).catch(() => {});
+                }
+              }
+            } catch (_) {}
+          });
           return origSend.apply(this, arguments);
         };
         XHR.prototype.__wuolahBetterHooked = true;
         log('Hook XHR instalado');
+      }
+    } catch (_) {}
+
+    try {
+      const origCreate = pageWin.URL.createObjectURL.bind(pageWin.URL);
+      if (!origCreate.__wuolahBetterHooked) {
+        const wrappedCreate = function (obj) {
+          try {
+            if (!isDownloading && obj instanceof pageWin.Blob && obj.size > 1024) {
+              const t = (obj.type || '').toLowerCase();
+              if (t === 'application/octet-stream' || t === 'application/pdf' || t === '') {
+                obj.arrayBuffer().then(buf => registerCapturedPdf(buf, 'createObjectURL')).catch(() => {});
+              }
+            }
+          } catch (_) {}
+          return origCreate(obj);
+        };
+        wrappedCreate.__wuolahBetterHooked = true;
+        pageWin.URL.createObjectURL = wrappedCreate;
+        log('Hook createObjectURL instalado');
       }
     } catch (_) {}
   }
@@ -379,6 +398,21 @@
     } else if (styleEl) {
       styleEl.remove();
     }
+  }
+
+  async function getResourceUrlSafe(name) {
+    try {
+      if (typeof GM !== 'undefined' && GM && typeof GM.getResourceUrl === 'function') {
+        return await GM.getResourceUrl(name);
+      }
+    } catch (_) {}
+    try {
+      if (typeof GM_getResourceURL === 'function') {
+        return GM_getResourceURL(name);
+      }
+    } catch (_) {}
+    if (name === 'gulag-wasm') return GULAG_WASM_CDN;
+    throw new Error('No se pudo obtener el recurso ' + name);
   }
 
   function gmRequest(options) {
@@ -430,22 +464,20 @@
     });
   }
 
-  // Descarga siempre el PDF completo desde CDN para evitar chunks parciales de movil
   async function getPdfBuffer(docId) {
+    if (capturedPdfBuf && isCompletePdfBuffer(capturedPdfBuf)) {
+      log('Usando PDF capturado del visor');
+      return capturedPdfBuf.slice(0);
+    }
     for (const url of findCdnPdfUrls(docId)) {
       try {
-        log('Descargando PDF completo desde CDN:', url);
+        log('Descargando PDF desde CDN:', url);
         const raw = await gmRequest({ url, responseType: 'arraybuffer' });
         const decoded = decodePdfBuffer(raw);
         if (decoded) return decoded;
-        warn('El buffer del CDN no parece un PDF valido tras desofuscar');
       } catch (e) {
         log('Fallo en', url, e.message);
       }
-    }
-    if (capturedPdfBuf && isCompletePdfBuffer(capturedPdfBuf)) {
-      log('Usando PDF capturado como respaldo');
-      return capturedPdfBuf.slice(0);
     }
     return null;
   }
@@ -524,6 +556,131 @@
     });
   }
 
+  // =========================================================================
+  // GULAGCLEANER WASM 0.12.2 (solo archivos <= 60 MB)
+  // =========================================================================
+  let gulagWasm = undefined;
+  let gulagBroken = false;
+  let gulagModulePromise = null;
+  let cachedUint8Memory0 = null;
+  let cachedInt32Memory0 = null;
+  let WASM_VECTOR_LEN = 0;
+
+  function getUint8Memory0() {
+    if (cachedUint8Memory0 === null || cachedUint8Memory0.byteLength === 0) {
+      cachedUint8Memory0 = new Uint8Array(gulagWasm.memory.buffer);
+    }
+    return cachedUint8Memory0;
+  }
+
+  function passArray8ToWasm0(arg, malloc) {
+    const ptr = malloc(arg.length * 1, 1) >>> 0;
+    getUint8Memory0().set(arg, ptr / 1);
+    WASM_VECTOR_LEN = arg.length;
+    return ptr;
+  }
+
+  function getInt32Memory0() {
+    if (cachedInt32Memory0 === null || cachedInt32Memory0.byteLength === 0) {
+      cachedInt32Memory0 = new Int32Array(gulagWasm.memory.buffer);
+    }
+    return cachedInt32Memory0;
+  }
+
+  function getArrayU8FromWasm0(ptr, len) {
+    ptr = ptr >>> 0;
+    return getUint8Memory0().subarray(ptr / 1, ptr / 1 + len);
+  }
+
+  function gulag_clean_pdf(data, force_naive) {
+    try {
+      const retptr = gulagWasm.__wbindgen_add_to_stack_pointer(-16);
+      const ptr0 = passArray8ToWasm0(data, gulagWasm.__wbindgen_malloc);
+      const len0 = WASM_VECTOR_LEN;
+      gulagWasm.clean_pdf(retptr, ptr0, len0, force_naive);
+      var r0 = getInt32Memory0()[retptr / 4 + 0];
+      var r1 = getInt32Memory0()[retptr / 4 + 1];
+      var v2 = getArrayU8FromWasm0(r0, r1).slice();
+      gulagWasm.__wbindgen_free(r0, r1 * 1, 1);
+      return v2;
+    } finally {
+      gulagWasm.__wbindgen_add_to_stack_pointer(16);
+    }
+  }
+
+  function gulag_initSync(module) {
+    if (gulagWasm !== undefined) return gulagWasm;
+    const imports = { wbg: {} };
+    if (!(module instanceof WebAssembly.Module)) {
+      module = new WebAssembly.Module(module);
+    }
+    const instance = new WebAssembly.Instance(module, imports);
+    gulagWasm = instance.exports;
+    cachedInt32Memory0 = null;
+    cachedUint8Memory0 = null;
+    return gulagWasm;
+  }
+
+  async function initGulagWasm() {
+    if (gulagWasm !== undefined) return true;
+    if (gulagBroken) return false;
+    if (gulagModulePromise) return gulagModulePromise;
+    gulagModulePromise = (async () => {
+      try {
+        const url = await getResourceUrlSafe('gulag-wasm');
+        const buf = await gmRequest({ url, responseType: 'arraybuffer' });
+        gulag_initSync(buf);
+        log('GulagCleaner WASM inicializado');
+        return true;
+      } catch (e) {
+        gulagBroken = true;
+        warn('No se pudo inicializar GulagCleaner WASM:', e.message);
+        return false;
+      }
+    })();
+    return gulagModulePromise;
+  }
+
+  async function cleanWithGulag(buf) {
+    if (gulagBroken || !buf || buf.byteLength > MAX_GULAG_SIZE) {
+      if (buf && buf.byteLength > MAX_GULAG_SIZE) {
+        log(`Archivo grande (${(buf.byteLength / 1048576).toFixed(1)} MB): se omite GulagCleaner`);
+      }
+      return null;
+    }
+    const ok = await initGulagWasm();
+    if (!ok || gulagWasm === undefined) return null;
+
+    try {
+      const out = gulag_clean_pdf(new Uint8Array(buf), false);
+      if (out && out.byteLength > 1024 && isPdfBuffer(out.buffer) && isCompletePdfBuffer(out.buffer)) {
+        log('GulagCleaner (normal) OK');
+        return out.buffer.slice(0);
+      }
+    } catch (e) {
+      gulagBroken = true;
+      warn('GulagCleaner normal fallo:', e.message);
+    }
+
+    if (!gulagBroken) {
+      try {
+        const out = gulag_clean_pdf(new Uint8Array(buf), true);
+        if (out && out.byteLength > 1024 && isPdfBuffer(out.buffer) && isCompletePdfBuffer(out.buffer)) {
+          log('GulagCleaner (force_naive) OK');
+          return out.buffer.slice(0);
+        }
+      } catch (e) {
+        gulagBroken = true;
+        warn('GulagCleaner force_naive fallo:', e.message);
+      }
+    }
+
+    return null;
+  }
+
+  // =========================================================================
+  // PDF-LIB CON SANEAMIENTO ESTRICTO DE REFERENCIAS INVALIDAS
+  // =========================================================================
   async function loadPdfDocSanitized(decodedBuf) {
     const pdfLib = getPdfLib();
     if (!pdfLib || !pdfLib.PDFDocument) throw new Error('pdf-lib no esta disponible.');
@@ -531,7 +688,7 @@
     let u8 = new Uint8Array(decodedBuf);
     const replacedSet = new Set();
 
-    for (let attempt = 0; attempt < 15; attempt++) {
+    for (let attempt = 0; attempt < 25; attempt++) {
       const origError = console.error;
       const origWarn = console.warn;
       let foundRef = null;
@@ -550,8 +707,10 @@
       };
 
       try {
+        // throwOnInvalidObject: true detecta refs rotas en load en lugar de crear undefined
         const pdfDoc = await pdfLib.PDFDocument.load(u8, {
           ignoreEncryption: true,
+          throwOnInvalidObject: true,
           updateMetadata: false
         });
         console.error = origError;
@@ -570,6 +729,7 @@
         const key = `${foundRef.num} ${foundRef.gen} R`;
         if (replacedSet.has(key)) break;
         replacedSet.add(key);
+
         log(`Sanando referencia invalida "${key}" -> null`);
         const { buf, replaced } = replaceInvalidRefWithNull(u8, foundRef.num, foundRef.gen);
         if (replaced === 0) break;
@@ -821,48 +981,8 @@
     window.addEventListener('resize', () => applySavedButtonPosition(btn));
   }
 
-  function triggerGMDownload(url, filename) {
-    return new Promise((resolve) => {
-      if (!url || url.startsWith('blob:')) {
-        resolve(false);
-        return;
-      }
-      let settled = false;
-      const done = (ok) => {
-        if (!settled) {
-          settled = true;
-          resolve(ok);
-        }
-      };
-      const timer = setTimeout(() => done(false), 2500);
-      try {
-        if (typeof GM_download === 'function') {
-          GM_download({
-            url,
-            name: filename,
-            saveAs: false,
-            onload: () => { clearTimeout(timer); done(true); },
-            onerror: () => { clearTimeout(timer); done(false); },
-            ontimeout: () => { clearTimeout(timer); done(false); },
-          });
-          return;
-        }
-      } catch (_) {}
-      clearTimeout(timer);
-      done(false);
-    });
-  }
-
   async function triggerDownload(finalBuf, filename) {
     const blob = new Blob([finalBuf], { type: 'application/pdf' });
-    const url = URL.createObjectURL(blob);
-
-    const gmOk = await triggerGMDownload(url, filename);
-    if (gmOk) {
-      setTimeout(() => { try { URL.revokeObjectURL(url); } catch (_) {} }, 15000);
-      log(`Descarga lanzada via GM_download: ${filename}`);
-      return;
-    }
 
     if (useShareApi && isMobileOrTablet && typeof navigator.share === 'function') {
       try {
@@ -870,7 +990,6 @@
         if (!navigator.canShare || navigator.canShare({ files: [file] })) {
           await navigator.share({ files: [file], title: filename });
           log('Compartido via Web Share:', filename);
-          setTimeout(() => { try { URL.revokeObjectURL(url); } catch (_) {} }, 5000);
           return;
         }
       } catch (e) {
@@ -883,6 +1002,9 @@
     }
 
     isDownloading = true;
+    const url = URL.createObjectURL(blob);
+    isDownloading = false;
+
     const a = document.createElement('a');
     a.href = url;
     a.download = filename;
@@ -890,12 +1012,12 @@
     a.style.display = 'none';
     document.body.appendChild(a);
     a.click();
-    isDownloading = false;
 
     setTimeout(() => {
       try { a.remove(); } catch (_) {}
       try { URL.revokeObjectURL(url); } catch (_) {}
     }, 15000);
+
     log(`Descarga lanzada: ${filename}`);
   }
 
@@ -918,11 +1040,22 @@
         throw new Error('No se encontro el PDF. Espera a que el visor cargue el documento.');
       }
 
-      let finalBuf = decodedBuf;
+      let workingBuf = decodedBuf;
       try {
-        finalBuf = await processPdfWithCanvasPage1(decodedBuf);
+        const cleaned = await cleanWithGulag(decodedBuf);
+        if (cleaned) {
+          workingBuf = cleaned;
+          log('Usando PDF limpio de GulagCleaner.');
+        }
       } catch (e) {
-        warn('No se pudo incrustar pagina 1, se usa el buffer original:', e.message);
+        warn('GulagCleaner fallo:', e.message);
+      }
+
+      let finalBuf = workingBuf;
+      try {
+        finalBuf = await processPdfWithCanvasPage1(workingBuf);
+      } catch (e) {
+        warn('No se pudo incrustar pagina 1, se usa el buffer limpio:', e.message);
       }
 
       const baseName = getDocumentNameFallback(docId).replace(/\.pdf$/i, '');
@@ -1000,7 +1133,7 @@
   }
 
   function init() {
-    log('Iniciando WuolahBetter v1.2.1');
+    log('Iniciando WuolahBetter v1.2.2');
     installNetworkHooks();
     applyCleanUi();
     registerMenus();
