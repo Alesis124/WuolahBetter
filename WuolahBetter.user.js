@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         WuolahBetter
 // @namespace    https://github.com/Alesis124/WuolahBetter
-// @version      1.3.0
+// @version      1.3.1
 // @description  Mejoras para Wuolah: sustituye el boton nativo de descarga (PC y movil), bloqueado hasta que cargue la vista previa, con limpieza/reparacion de PDF, pagina 1 del visor, modo Pro en cliente y bloqueo de anuncios/analiticas.
 // @author       Alesis124
 // @license      MIT
@@ -371,6 +371,7 @@
   }
 
   function getDocumentNameFallback(docId) {
+    if (nombreDesdeLista) return nombreDesdeLista;
     const slug = location.pathname.match(/\/([^/]+)-pdf-\d+/i);
     if (slug) return decodeURIComponent(slug[1]).replace(/-/g, ' ') + '.pdf';
     return docId ? `apuntes-${docId}.pdf` : 'APUNTES.pdf';
@@ -671,9 +672,108 @@
     return false;
   }
 
+  // =========================================================================
+  // DESCARGA DESDE LAS LISTAS (feed, comunidades)
+  // La tarjeta no carga el PDF, asi que se abre el documento y se descarga alli
+  // =========================================================================
+  const CLAVE_PENDIENTE = 'wuolah_better_pendiente';
+  let nombreDesdeLista = null;
+
+  function enPaginaDeDocumento() {
+    return /-pdf-\d+/i.test(location.pathname);
+  }
+
+  // Aviso visible para saber en que paso va la descarga
+  function aviso(texto) {
+    log(texto);
+    let caja = document.getElementById('wb-aviso');
+    if (!caja) {
+      caja = document.createElement('div');
+      caja.id = 'wb-aviso';
+      caja.style.cssText = 'position:fixed;right:16px;bottom:16px;z-index:2147483647;max-width:320px;' +
+        'padding:10px 14px;border-radius:8px;background:#1e88e5;color:#fff;font:14px sans-serif;pointer-events:none';
+      (document.body || document.documentElement).appendChild(caja);
+    }
+    caja.textContent = 'WuolahBetter: ' + texto;
+    clearTimeout(caja.wbTimer);
+    caja.wbTimer = setTimeout(() => caja.remove(), 6000);
+  }
+
+  function esBotonDeLista(btn) {
+    if (btn.getAttribute('data-testid') === 'timeline-download-button') return true;
+    return !enPaginaDeDocumento() &&
+      !document.querySelector('.rpv-core__page-layer') &&
+      normalizeUiText(btn.textContent) === 'descargar';
+  }
+
+  function buscarTarjeta(btn) {
+    for (let el = btn.parentElement; el && el !== document.body; el = el.parentElement) {
+      const descargas = Array.from(el.querySelectorAll('button, a, [role="button"]'))
+        .filter(b => normalizeUiText(b.textContent) === 'descargar');
+      if (descargas.length > 1) return null;
+      if (el.querySelector('a[href*="-pdf-"]')) return el;
+    }
+    for (let el = btn.parentElement; el && el !== document.body; el = el.parentElement) {
+      if (/\.pdf/i.test(el.textContent)) return el;
+    }
+    return null;
+  }
+
+  function abrirYDescargar(btn, tarjeta) {
+    const titulo = Array.from(tarjeta.querySelectorAll('*'))
+      .find(el => !el.children.length && /\.pdf\s*$/i.test(el.textContent));
+    const nombre = titulo
+      ? titulo.textContent.trim().replace(/^.*:\s*/, '').replace(/^Apuntes\s*-\s*/i, '').replace(/[\\/:*?"<>|]/g, '')
+      : null;
+    // sessionStorage se escribe al momento, antes de cambiar de pagina
+    sessionStorage.setItem(CLAVE_PENDIENTE, JSON.stringify({ t: Date.now(), nombre }));
+    aviso('abriendo el documento...');
+
+    const enlace = tarjeta.querySelector('a[href*="-pdf-"]') || tarjeta.closest('a[href*="-pdf-"]');
+    if (enlace) {
+      location.assign(enlace.href);
+      return;
+    }
+
+    const antes = location.pathname;
+    (titulo || tarjeta).click();
+    setTimeout(() => {
+      if (location.pathname !== antes) return;
+      sessionStorage.removeItem(CLAVE_PENDIENTE);
+      aviso('no pude abrir el documento; uso la descarga de Wuolah.');
+      btn.setAttribute('data-wb-nativo', '1');
+      btn.click();
+      btn.removeAttribute('data-wb-nativo');
+    }, 4000);
+  }
+
+  function descargarSiVengoDeLista() {
+    if (!enPaginaDeDocumento()) return;
+    const p = JSON.parse(sessionStorage.getItem(CLAVE_PENDIENTE) || 'null');
+    if (!p || Date.now() - p.t > 60000) return;
+    sessionStorage.removeItem(CLAVE_PENDIENTE);
+    nombreDesdeLista = p.nombre;
+    const inicio = Date.now();
+    const timer = setInterval(() => {
+      if (document.body) aviso('esperando la vista previa...');
+      const espera = Date.now() - inicio;
+      if (espera > 30000) {
+        clearInterval(timer);
+        aviso('la vista previa no cargo; pulsa Descargar a mano.');
+        return;
+      }
+      const hayPdf = capturedPdfBuf || seenPdfUrls.length || espera > 8000;
+      if (isProcessing || !isPreviewReady() || !hayPdf) return;
+      clearInterval(timer);
+      aviso('preparando el PDF...');
+      handleDownloadClick(null);
+    }, 500);
+  }
+
   function isNativeWuolahDownloadButton(btn) {
     if (!btn || !(btn instanceof Element)) return false;
     if (btn.closest && btn.closest('#wuolah-dl-progress, #wuolah-dl-style')) return false;
+    if (esBotonDeLista(btn)) return false;
 
     const rawTxt = (btn.textContent || btn.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim();
     const cleanTxt = normalizeUiText(rawTxt);
@@ -809,6 +909,16 @@
         if (!target || !target.closest) return;
         const btn = target.closest('button, a, [role="button"]');
         if (!btn) return;
+
+        if (esBotonDeLista(btn) && btn.getAttribute('data-wb-nativo') !== '1') {
+          const tarjeta = buscarTarjeta(btn);
+          if (!tarjeta) return;
+          ev.preventDefault();
+          ev.stopPropagation();
+          ev.stopImmediatePropagation();
+          abrirYDescargar(btn, tarjeta);
+          return;
+        }
         if (!isNativeWuolahDownloadButton(btn)) return;
 
         ev.preventDefault();
@@ -1371,6 +1481,27 @@
     return despues > 0 && despues >= antes / 3;
   }
 
+  // La captura del visor es una imagen: solo se usa si la pagina 1 falta o esta en blanco
+  function paginaConContenido(pdfDoc, pdfLib) {
+    const { PDFName, PDFDict, PDFArray } = pdfLib;
+    try {
+      const nodo = pdfDoc.getPage(0).node;
+      const contents = nodo.Contents();
+      const streams = contents instanceof PDFArray
+        ? contents.asArray().map(r => pdfDoc.context.lookup(r))
+        : [contents];
+      const bytes = streams.reduce((n, st) => n + (st && st.contents ? st.contents.length : 0), 0);
+      const recursos = nodo.Resources();
+      const tiene = (tipo) => {
+        const d = recursos && recursos.lookup(PDFName.of(tipo));
+        return d instanceof PDFDict && d.keys().length > 0;
+      };
+      return bytes > 20 && (tiene('Font') || tiene('XObject'));
+    } catch (_) {
+      return false;
+    }
+  }
+
   async function processPdfWithCanvasPage1(inputBuf) {
     const pdfLib = getPdfLib();
     if (!pdfLib || !pdfLib.PDFDocument) {
@@ -1389,7 +1520,11 @@
     const pageCount = pdfDoc.getPageCount();
     log(`PDF cargado en pdf-lib: ${pageCount} paginas`);
 
-    if (copyPage1FromViewer && pageCount >= 1) {
+    const perdida = pdfDoc.wbSinPagina1 || faltaPagina1(pdfDoc, pdfLib);
+    const hayQueCopiar = perdida || !paginaConContenido(pdfDoc, pdfLib);
+    if (!hayQueCopiar) log('La pagina 1 original esta bien: se conserva sin capturar.');
+
+    if (copyPage1FromViewer && pageCount >= 1 && hayQueCopiar) {
       const canvas = await waitForViewerPageCanvas(0);
       if (!canvas) {
         warn('No se encontro el canvas de la pagina 1 en el visor.');
@@ -1410,7 +1545,6 @@
             }
           } catch (_) {}
 
-          const perdida = pdfDoc.wbSinPagina1 || faltaPagina1(pdfDoc, pdfLib);
           const newPage = pdfDoc.insertPage(0, [width, height]);
           newPage.drawImage(pngImage, { x: 0, y: 0, width, height });
           if (perdida) log('La pagina 1 original no se podia leer: se inserta sin borrar ninguna.');
@@ -1578,10 +1712,12 @@
       const filename = `${baseName}.pdf`;
 
       await triggerDownload(finalBuf, filename);
+      if (nombreDesdeLista) aviso('descarga lanzada: ' + filename);
       capturedPdfBuf = null;
       log(`Proceso completado: ${filename}`);
     } catch (e) {
       err('Error en descarga:', e);
+      aviso('error al descargar: ' + e.message);
       try {
         const raw = await getPdfBuffer(docId);
         if (raw) {
@@ -1657,7 +1793,8 @@
 
   function init() {
     recargarAlCambiarDeDocumento();
-    log('Iniciando WuolahBetter v1.3.0');
+    descargarSiVengoDeLista();
+    log('Iniciando WuolahBetter v1.3.1');
     installNetworkHooks();
     installNativeDownloadInterceptor();
     applyCleanUi();
