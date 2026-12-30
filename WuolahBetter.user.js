@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         WuolahBetter
 // @namespace    https://github.com/Alesis124/WuolahBetter
-// @version      1.2.6
+// @version      1.2.7
 // @description  Mejoras para Wuolah: descarga y reparacion de PDF (PC y movil), pagina 1 del visor, modo Pro en cliente, bloqueo de anuncios/analiticas.
 // @author       Alesis124
 // @license      MIT
@@ -805,7 +805,9 @@
 
       if (pdfDoc) {
         try {
-          reconstruirIndicePaginas(pdfDoc, pdfLib);
+          // Si hubo que reconstruir el indice, GulagCleaner tambien se ha dejado
+          // la pagina 1: la primera que queda es en realidad la 2.
+          if (reconstruirIndicePaginas(pdfDoc, pdfLib)) pdfDoc.wbSinPagina1 = true;
           const count = pdfDoc.getPageCount();
           if (count > 0) {
             return pdfDoc;
@@ -834,6 +836,21 @@
     }
 
     throw new Error('pdf-lib no pudo cargar el PDF tras sanear referencias.');
+  }
+
+  // v1.2.7: si la pagina 1 esta rota, pdf-lib la salta y la primera que ve
+  // es la 2. En ese caso hay que insertar sin borrar nada.
+  function faltaPagina1(pdfDoc, pdfLib) {
+    const { PDFName, PDFDict, PDFArray } = pdfLib;
+    let nodo = pdfDoc.catalog.lookup(PDFName.of('Pages'));
+    for (;;) {
+      const kids = nodo.lookup(PDFName.of('Kids'));
+      if (!(kids instanceof PDFArray)) return false;
+      if (!kids.size()) return true;
+      const primero = pdfDoc.context.lookup(kids.get(0));
+      if (!(primero instanceof PDFDict)) return true;
+      nodo = primero;
+    }
   }
 
   async function processPdfWithCanvasPage1(inputBuf) {
@@ -875,10 +892,12 @@
             }
           } catch (_) {}
 
+          const perdida = pdfDoc.wbSinPagina1 || faltaPagina1(pdfDoc, pdfLib); // antes de insertar
           const newPage = pdfDoc.insertPage(0, [width, height]);
           newPage.drawImage(pngImage, { x: 0, y: 0, width, height });
           // La original se quita al final: si algo falla antes, no se pierde
-          pdfDoc.removePage(1);
+          if (perdida) log('La pagina 1 original no se podia leer: se inserta sin borrar ninguna.');
+          else pdfDoc.removePage(1);
           log('Pagina 1 reemplazada con la captura del visor.');
         } catch (e) {
           warn('No se pudo incrustar el canvas de la pagina 1:', e.message);
@@ -1231,7 +1250,7 @@
   }
 
   function init() {
-    log('Iniciando WuolahBetter v1.2.6');
+    log('Iniciando WuolahBetter v1.2.7');
     installNetworkHooks();
     applyCleanUi();
     registerMenus();
