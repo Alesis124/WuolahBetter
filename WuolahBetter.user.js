@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         WuolahBetter
 // @namespace    https://github.com/Alesis124/WuolahBetter
-// @version      1.2.5
+// @version      1.2.6
 // @description  Mejoras para Wuolah: descarga y reparacion de PDF (PC y movil), pagina 1 del visor, modo Pro en cliente, bloqueo de anuncios/analiticas.
 // @author       Alesis124
 // @license      MIT
@@ -111,6 +111,7 @@
   let useShareApi = boolConf(CONFIG_KEY_USE_SHARE, false);
 
   let capturedPdfBuf = null;
+  let capturedDocId = null; // a que documento pertenece la captura
   let lastSeenDocId = null;
   let seenPdfUrls = [];
   let isProcessing = false;
@@ -274,7 +275,7 @@
     }
   }
 
-  function registerCapturedPdf(buf, source) {
+  function registerCapturedPdf(buf, source, url) {
     if (!buf || buf.byteLength < 1024) return;
     const candidate = decodePdfBuffer(buf);
     if (!candidate) return;
@@ -282,7 +283,10 @@
       log(`Ignorado posible chunk parcial (${source}), bytes=${candidate.byteLength}`);
       return;
     }
-    if (capturedPdfBuf && capturedPdfBuf.byteLength > candidate.byteLength) return;
+    const id = extractDocIdFromText(url) || extractDocIdFromText(location.pathname);
+    // solo se conserva el mayor si es del mismo documento
+    if (capturedPdfBuf && capturedDocId === id && capturedPdfBuf.byteLength > candidate.byteLength) return;
+    capturedDocId = id;
     capturedPdfBuf = candidate.slice(0);
     log(`PDF completo capturado (${source}), bytes=${candidate.byteLength}`);
   }
@@ -309,7 +313,10 @@
         }
       } catch (_) {}
     }
-    return Array.from(urls);
+    const lista = Array.from(urls);
+    // si ninguna coincide con el documento, la mas reciente primero
+    if (docId && !lista.some(u => extractDocIdFromText(u) === docId)) lista.reverse();
+    return lista;
   }
 
   function getPathname(urlStr) {
@@ -349,7 +356,7 @@
               const ct = (res.headers.get('content-type') || '').toLowerCase();
               const cr = res.headers.get('content-range') || '';
               if (!cr && (ct.includes('pdf') || ct.includes('octet-stream') || /\.pdf(\?|$)/i.test(res.url || url))) {
-                res.clone().arrayBuffer().then(buf => registerCapturedPdf(buf, 'fetch')).catch(() => {});
+                res.clone().arrayBuffer().then(buf => registerCapturedPdf(buf, 'fetch', res.url || url)).catch(() => {});
               }
             } catch (_) {}
           }).catch(() => {});
@@ -383,9 +390,9 @@
               const ct = (this.getResponseHeader('content-type') || '').toLowerCase();
               if (ct.includes('pdf') || ct.includes('octet-stream') || /\.pdf(\?|$)/i.test(u)) {
                 if (this.response instanceof ArrayBuffer) {
-                  registerCapturedPdf(this.response, 'xhr');
+                  registerCapturedPdf(this.response, 'xhr', u);
                 } else if (this.response instanceof Blob) {
-                  this.response.arrayBuffer().then(b => registerCapturedPdf(b, 'xhr-blob')).catch(() => {});
+                  this.response.arrayBuffer().then(b => registerCapturedPdf(b, 'xhr-blob', u)).catch(() => {});
                 }
               }
             } catch (_) {}
@@ -497,7 +504,7 @@
   }
 
   async function getPdfBuffer(docId) {
-    if (capturedPdfBuf && isCompletePdfBuffer(capturedPdfBuf)) {
+    if (capturedPdfBuf && (!docId || capturedDocId === docId) && isCompletePdfBuffer(capturedPdfBuf)) {
       log('Usando PDF capturado del visor');
       return capturedPdfBuf.slice(0);
     }
@@ -868,9 +875,10 @@
             }
           } catch (_) {}
 
-          pdfDoc.removePage(0);
           const newPage = pdfDoc.insertPage(0, [width, height]);
           newPage.drawImage(pngImage, { x: 0, y: 0, width, height });
+          // La original se quita al final: si algo falla antes, no se pierde
+          pdfDoc.removePage(1);
           log('Pagina 1 reemplazada con la captura del visor.');
         } catch (e) {
           warn('No se pudo incrustar el canvas de la pagina 1:', e.message);
@@ -1223,7 +1231,7 @@
   }
 
   function init() {
-    log('Iniciando WuolahBetter v1.2.5');
+    log('Iniciando WuolahBetter v1.2.6');
     installNetworkHooks();
     applyCleanUi();
     registerMenus();
