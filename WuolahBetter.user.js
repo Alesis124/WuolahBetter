@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         WuolahBetter
 // @namespace    https://github.com/Alesis124/WuolahBetter
-// @version      1.2.8
-// @description  Mejoras para Wuolah: descarga y reparacion de PDF (PC y movil), pagina 1 del visor, modo Pro en cliente, bloqueo de anuncios/analiticas y ocultacion de avisos no-PRO.
+// @version      1.3.0
+// @description  Mejoras para Wuolah: sustituye el boton nativo de descarga (PC y movil), bloqueado hasta que cargue la vista previa, con limpieza/reparacion de PDF, pagina 1 del visor, modo Pro en cliente y bloqueo de anuncios/analiticas.
 // @author       Alesis124
 // @license      MIT
 // @homepageURL  https://github.com/Alesis124/WuolahBetter
@@ -54,7 +54,6 @@
   const CONFIG_KEY_NO_UI_ADS = 'wuolah_better_no_ui_ads';
   const CONFIG_KEY_CLEAN_UI = 'wuolah_better_clean_ui';
   const CONFIG_KEY_COPY_PAGE1 = 'wuolah_better_copy_page1_canvas';
-  const CONFIG_KEY_BTN_POS = 'wuolah_better_button_pos';
   const CONFIG_KEY_USE_SHARE = 'wuolah_better_use_share';
   const CONFIG_KEY_HIDE_PRO_UI = 'wuolah_better_hide_pro_ui';
 
@@ -88,6 +87,36 @@
     [id*="div-gpt-ad"],
     [data-ad-slot],
     [data-google-query-id] { display: none !important; }
+    button[data-wuolah-better="1"].wb-loading,
+    a[data-wuolah-better="1"].wb-loading,
+    [role="button"][data-wuolah-better="1"].wb-loading {
+      pointer-events: none !important;
+      opacity: 0.88 !important;
+      position: relative !important;
+      cursor: wait !important;
+    }
+    button[data-wuolah-better="1"].wb-loading > *,
+    a[data-wuolah-better="1"].wb-loading > *,
+    [role="button"][data-wuolah-better="1"].wb-loading > * {
+      visibility: hidden !important;
+    }
+    button[data-wuolah-better="1"].wb-loading::after,
+    a[data-wuolah-better="1"].wb-loading::after,
+    [role="button"][data-wuolah-better="1"].wb-loading::after {
+      content: '' !important;
+      position: absolute !important;
+      top: 50% !important;
+      left: 50% !important;
+      width: 18px !important;
+      height: 18px !important;
+      margin: -9px 0 0 -9px !important;
+      border: 2px solid rgba(255, 255, 255, 0.4) !important;
+      border-top-color: #ffffff !important;
+      border-radius: 50% !important;
+      animation: wuolah-dl-spin 0.8s linear infinite !important;
+      box-sizing: border-box !important;
+      z-index: 2 !important;
+    }
   `;
 
   const UPSELL_CLEAN_RE = /^(hazte pro(\+)?|hazte pro plus|pro plus|pro\+|pasate a pro(\+)?|actualiza a pro(\+)?|mejora a pro(\+)?|desbloquea con pro(\+)?|desbloquea el pro(\+)?|free)$/;
@@ -403,11 +432,22 @@
 
   function isExcludedFromProUi(el) {
     if (!el || !el.closest) return false;
-    return !!el.closest('#wuolah-dl-button, #wuolah-dl-status, #wuolah-dl-progress, #wuolah-dl-style, .rpv-core__page-layer, .rpv-core__inner-container, canvas');
+    return !!el.closest('#wuolah-dl-progress, #wuolah-dl-style, .rpv-core__page-layer, .rpv-core__inner-container, canvas');
+  }
+
+  function elementContainsDownloadButton(el) {
+    if (!el || !el.querySelector) return false;
+    if (el.querySelector('button[data-wuolah-better="1"]')) return true;
+    const btns = el.querySelectorAll('button, a, [role="button"]');
+    for (const b of btns) {
+      if (isNativeWuolahDownloadButton(b)) return true;
+    }
+    return false;
   }
 
   function markProHidden(el) {
     if (!el || el === document.body || el === document.documentElement) return;
+    if (elementContainsDownloadButton(el)) return;
     if (el.getAttribute('data-wb-pro-hidden') === '1') return;
     el.setAttribute('data-wb-pro-hidden', '1');
   }
@@ -420,6 +460,7 @@
       const p = cur.parentElement;
       if (!p || p === document.body || p === document.documentElement) break;
       if (isExcludedFromProUi(p)) break;
+      if (elementContainsDownloadButton(p)) break;
       const pTxt = (p.textContent || '').replace(/\s+/g, ' ').trim();
       if (pTxt.length > 450) break;
       card = p;
@@ -437,7 +478,6 @@
   function applyProUiCleanup() {
     if (!hideProUi || !document.body) return;
 
-    // 1) iframes y contenedores de anuncios
     try {
       document.querySelectorAll('iframe').forEach(iframe => {
         const src = (iframe.getAttribute('src') || '').toLowerCase();
@@ -452,16 +492,15 @@
       document.querySelectorAll('ins.adsbygoogle, [id^="google_ads_iframe"], [id*="div-gpt-ad"], [data-ad-slot], [data-google-query-id]').forEach(el => markProHidden(el));
     } catch (_) {}
 
-    // 2) Botones, enlaces y textos de upsell
     try {
       const candidates = document.querySelectorAll('button, a, [role="button"], span, p, h1, h2, h3, h4, h5, h6, b, strong, small, label, li, div');
       candidates.forEach(el => {
         if (isExcludedFromProUi(el)) return;
         if (el.getAttribute('data-wb-pro-hidden') === '1') return;
+        if (isNativeWuolahDownloadButton(el)) return;
 
         const isInteractive = el.tagName === 'BUTTON' || el.tagName === 'A' || el.getAttribute('role') === 'button';
         if (!isInteractive && el.children && el.children.length > 0) {
-          // Permitir solo si todos los hijos son SVG/BR/PATH (botones con icono)
           const hasNonSvgChild = Array.from(el.children).some(c => !['SVG', 'PATH', 'BR'].includes(c.tagName));
           if (hasNonSvgChild) return;
         }
@@ -506,7 +545,6 @@
       });
     } catch (_) {}
 
-    // 3) Anuncios con etiqueta "Publicidad" / "Anuncio"
     try {
       document.querySelectorAll('span, p, div, aside, section').forEach(el => {
         if (isExcludedFromProUi(el)) return;
@@ -519,7 +557,6 @@
       });
     } catch (_) {}
 
-    // 4) Atributos aria-label / title de upsell
     try {
       document.querySelectorAll('[aria-label], [title]').forEach(el => {
         if (isExcludedFromProUi(el)) return;
@@ -539,6 +576,193 @@
       proUiCleanupTimer = null;
       applyProUiCleanup();
     }, 250);
+  }
+
+  // =========================================================================
+  // DETECCION DE VISTA PREVIA LISTA Y BOTON NATIVO DE DESCARGA
+  // =========================================================================
+  function isDocumentViewerPresent() {
+    if (!document.body) return false;
+    return !!document.querySelector(
+      '.rpv-core__document, .rpv-core__inner-container, .rpv-core__page-layer, ' +
+      '[class*="DocumentPreview"], [class*="documentPreview"], [data-testid*="document-preview"]'
+    );
+  }
+
+  function isPreviewReady() {
+    if (!document.body) return false;
+    const canvases = document.querySelectorAll(
+      '.rpv-core__page-layer canvas, [data-testid^="core__page-layer"] canvas, ' +
+      '.rpv-core__document canvas, [class*="DocumentPreview"] canvas'
+    );
+    for (const c of canvases) {
+      if (c && c.width > 50 && c.height > 50) return true;
+    }
+    const layers = document.querySelectorAll('.rpv-core__page-layer, [data-testid^="core__page-layer"]');
+    for (const l of layers) {
+      if (l.querySelector('canvas, .rpv-core__text-layer, .rpv-core__annotation-layer')) return true;
+    }
+    return false;
+  }
+
+  function isNativeWuolahDownloadButton(btn) {
+    if (!btn || !(btn instanceof Element)) return false;
+    if (btn.closest && btn.closest('#wuolah-dl-progress, #wuolah-dl-style')) return false;
+
+    const rawTxt = (btn.textContent || btn.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim();
+    const cleanTxt = normalizeUiText(rawTxt);
+    if (!cleanTxt) return false;
+    if (!/^(descargar|download)(\s+pdf)?$/.test(cleanTxt) && !(cleanTxt.includes('descargar') && cleanTxt.length <= 25)) {
+      return false;
+    }
+    const href = (btn.getAttribute('href') || '').toLowerCase();
+    if (href.includes('play.google') || href.includes('apps.apple') || cleanTxt.includes('app')) return false;
+    if (btn.closest && btn.closest('footer')) return false;
+
+    const cls = ((btn.className && typeof btn.className === 'string') ? btn.className : '') + ' ' +
+      (btn.parentElement && typeof btn.parentElement.className === 'string' ? btn.parentElement.className : '');
+    const ancestorHint = !!(btn.closest && btn.closest(
+      '[class*="documentDownload"], [class*="DocumentDownload"], ' +
+      '[class*="documentPreviewButtons"], [class*="DocumentPreviewButtons"], ' +
+      '[class*="floatingButtons"], [class*="FloatingButtons"], ' +
+      '[class*="DocumentPreviewDetails"], [class*="NewDocumentPreview"]'
+    ));
+    const materialHint = /MaterialButton|Button_|btn/i.test(cls);
+
+    if (ancestorHint) return true;
+    if (isDocumentViewerPresent() && (materialHint || btn.tagName === 'BUTTON')) return true;
+    return false;
+  }
+
+  function findNativeDownloadButtons() {
+    if (!document.body) return [];
+    const res = [];
+    const buttons = document.querySelectorAll('button, a, [role="button"]');
+    buttons.forEach(btn => {
+      if (isNativeWuolahDownloadButton(btn)) res.push(btn);
+    });
+    return res;
+  }
+
+  function setBtnBusy(btn, busy, waiting) {
+    if (!btn || !(btn instanceof Element)) return;
+    if (busy) {
+      btn.classList.add('wb-loading');
+      btn.setAttribute('aria-busy', 'true');
+      if (waiting) btn.setAttribute('data-wb-waiting', '1');
+      else btn.removeAttribute('data-wb-waiting');
+      if (btn.tagName === 'BUTTON') btn.disabled = true;
+      else btn.setAttribute('aria-disabled', 'true');
+    } else {
+      btn.classList.remove('wb-loading');
+      btn.removeAttribute('aria-busy');
+      btn.removeAttribute('data-wb-waiting');
+      if (btn.tagName === 'BUTTON') btn.disabled = false;
+      else btn.removeAttribute('aria-disabled');
+    }
+  }
+
+  let previewPollTimer = null;
+
+  function clearPreviewPolling() {
+    if (previewPollTimer) {
+      clearInterval(previewPollTimer);
+      previewPollTimer = null;
+    }
+  }
+
+  function ensurePreviewPolling() {
+    if (previewPollTimer) return;
+    previewPollTimer = setInterval(() => {
+      const nativeBtns = findNativeDownloadButtons();
+      if (!nativeBtns.length) {
+        clearPreviewPolling();
+        return;
+      }
+      if (isProcessing) return;
+      if (isPreviewReady()) {
+        clearPreviewPolling();
+        syncNativeButtonsState();
+      } else {
+        nativeBtns.forEach(btn => setBtnBusy(btn, true, true));
+      }
+    }, 300);
+  }
+
+  function syncNativeButtonsState() {
+    const oldFab = document.getElementById('wuolah-dl-button');
+    if (oldFab) oldFab.remove();
+
+    const nativeBtns = findNativeDownloadButtons();
+    nativeBtns.forEach(btn => {
+      if (btn.getAttribute('data-wuolah-better') !== '1') {
+        btn.setAttribute('data-wuolah-better', '1');
+      }
+      const desiredTitle = 'Descargar PDF (WuolahBetter)';
+      if (btn.getAttribute('title') !== desiredTitle) {
+        btn.setAttribute('title', desiredTitle);
+      }
+      if (isProcessing) {
+        setBtnBusy(btn, true, false);
+      } else if (!isPreviewReady()) {
+        setBtnBusy(btn, true, true);
+      } else {
+        setBtnBusy(btn, false, false);
+      }
+    });
+
+    if (!isProcessing && !isPreviewReady() && nativeBtns.length > 0) {
+      ensurePreviewPolling();
+    } else {
+      clearPreviewPolling();
+    }
+  }
+
+  let nativeSyncTimer = null;
+  function scheduleNativeStateSync() {
+    if (nativeSyncTimer) return;
+    nativeSyncTimer = setTimeout(() => {
+      nativeSyncTimer = null;
+      syncNativeButtonsState();
+    }, 100);
+  }
+
+  function scheduleDomSync() {
+    scheduleNativeStateSync();
+    if (hideProUi) scheduleProUiCleanup();
+  }
+
+  function installNativeDownloadInterceptor() {
+    if (window.__wuolahBetterNativeClickBound) return;
+    window.__wuolahBetterNativeClickBound = true;
+
+    document.addEventListener('click', (ev) => {
+      try {
+        let target = ev.target;
+        if (target && target.nodeType === 3) target = target.parentElement;
+        if (!target || !target.closest) return;
+        const btn = target.closest('button, a, [role="button"]');
+        if (!btn) return;
+        if (!isNativeWuolahDownloadButton(btn)) return;
+
+        ev.preventDefault();
+        ev.stopPropagation();
+        ev.stopImmediatePropagation();
+
+        if (isProcessing) {
+          log('Descarga ya en curso; clic ignorado.');
+          return;
+        }
+        if (!isPreviewReady()) {
+          setBtnBusy(btn, true, true);
+          ensurePreviewPolling();
+          log('Vista previa aun cargando; descarga bloqueada hasta que el visor este listo.');
+          return;
+        }
+        log('Interceptado boton nativo Descargar de Wuolah');
+        handleDownloadClick(btn);
+      } catch (_) {}
+    }, true);
   }
 
   function installNetworkHooks() {
@@ -578,8 +802,8 @@
                 res.clone().arrayBuffer().then(buf => registerCapturedPdf(buf, 'fetch', res.url || url)).catch(() => {});
               }
 
-              if (hideProUi && (ct.includes('json') || path.startsWith('/v2/'))) {
-                scheduleProUiCleanup();
+              if (hideProUi || path.startsWith('/v2/')) {
+                scheduleDomSync();
               }
             } catch (_) {}
           }).catch(() => {});
@@ -618,7 +842,7 @@
                   this.response.arrayBuffer().then(b => registerCapturedPdf(b, 'xhr-blob', u)).catch(() => {});
                 }
               }
-              if (hideProUi) scheduleProUiCleanup();
+              if (hideProUi) scheduleDomSync();
             } catch (_) {}
           });
           return origSend.apply(this, arguments);
@@ -1131,125 +1355,28 @@
     }
   }
 
-  function setLoading(loading) {
+  function setLoading(loading, triggerBtn) {
     isProcessing = loading;
-    const btn = document.getElementById('wuolah-dl-button');
     const bar = document.getElementById('wuolah-dl-progress');
-    if (btn) {
-      btn.disabled = loading;
-      btn.classList.toggle('is-loading', loading);
-    }
     if (bar) {
       bar.style.display = loading ? 'block' : 'none';
     }
+
+    if (loading) {
+      const btns = new Set(findNativeDownloadButtons());
+      if (triggerBtn && triggerBtn instanceof Element) btns.add(triggerBtn);
+      btns.forEach(btn => setBtnBusy(btn, true, false));
+      clearPreviewPolling();
+    } else {
+      syncNativeButtonsState();
+    }
   }
 
-  function applySavedButtonPosition(btn) {
-    const pos = getStored(CONFIG_KEY_BTN_POS, null);
-    if (!pos || typeof pos.left !== 'number' || typeof pos.top !== 'number') return;
-    const rect = btn.getBoundingClientRect();
-    const maxLeft = Math.max(4, window.innerWidth - rect.width - 4);
-    const maxTop = Math.max(4, window.innerHeight - rect.height - 4);
-    const left = Math.min(Math.max(4, pos.left), maxLeft);
-    const top = Math.min(Math.max(4, pos.top), maxTop);
-    btn.style.left = left + 'px';
-    btn.style.top = top + 'px';
-    btn.style.right = 'auto';
-    btn.style.bottom = 'auto';
-  }
-
-  function makeButtonDraggable(btn) {
-    let pointerDown = false;
-    let moved = false;
-    let startX = 0, startY = 0;
-    let startLeft = 0, startTop = 0;
-    btn.addEventListener('pointerdown', (ev) => {
-      if (btn.disabled) return;
-      pointerDown = true;
-      moved = false;
-      startX = ev.clientX;
-      startY = ev.clientY;
-      const rect = btn.getBoundingClientRect();
-      startLeft = rect.left;
-      startTop = rect.top;
-      try { btn.setPointerCapture(ev.pointerId); } catch (_) {}
-    });
-    btn.addEventListener('pointermove', (ev) => {
-      if (!pointerDown) return;
-      const dx = ev.clientX - startX;
-      const dy = ev.clientY - startY;
-      if (!moved && Math.hypot(dx, dy) > 12) moved = true;
-      if (!moved) return;
-      ev.preventDefault();
-      const rect = btn.getBoundingClientRect();
-      const left = Math.min(Math.max(4, startLeft + dx), window.innerWidth - rect.width - 4);
-      const top = Math.min(Math.max(4, startTop + dy), window.innerHeight - rect.height - 4);
-      btn.style.left = left + 'px';
-      btn.style.top = top + 'px';
-      btn.style.right = 'auto';
-      btn.style.bottom = 'auto';
-    });
-    const endDrag = (ev) => {
-      if (!pointerDown) return;
-      pointerDown = false;
-      try { btn.releasePointerCapture(ev.pointerId); } catch (_) {}
-      if (moved) {
-        const rect = btn.getBoundingClientRect();
-        setStored(CONFIG_KEY_BTN_POS, { left: rect.left, top: rect.top });
-      }
-    };
-    btn.addEventListener('pointerup', endDrag);
-    btn.addEventListener('pointercancel', endDrag);
-    return () => moved;
-  }
-
-  function ensureUI() {
-    if (document.getElementById('wuolah-dl-button') || !document.body) return;
-    const css = `
-      #wuolah-dl-button {
-        position: fixed !important;
-        bottom: calc(20px + env(safe-area-inset-bottom, 0px)) !important;
-        right: calc(16px + env(safe-area-inset-right, 0px)) !important;
-        z-index: 2147483647 !important;
-        min-width: 112px !important;
-        height: 44px !important;
-        padding: 0 18px !important;
-        border-radius: 9999px !important;
-        border: none !important;
-        background: #1e88e5 !important;
-        color: #fff !important;
-        font-family: system-ui, -apple-system, sans-serif !important;
-        font-size: 14px !important;
-        font-weight: 600 !important;
-        letter-spacing: 0.2px !important;
-        box-shadow: 0 4px 14px rgba(0,0,0,0.35) !important;
-        cursor: pointer !important;
-        display: inline-flex !important;
-        align-items: center !important;
-        justify-content: center !important;
-        box-sizing: border-box !important;
-        user-select: none !important;
-        touch-action: none !important;
-        -webkit-tap-highlight-color: transparent !important;
-        transition: background 0.15s ease, min-width 0.15s ease, width 0.15s ease, padding 0.15s ease !important;
-      }
-      #wuolah-dl-button:hover:not(:disabled) { background: #1565c0 !important; }
-      #wuolah-dl-button:disabled { cursor: wait !important; background: #1565c0 !important; }
-      #wuolah-dl-button .btn-label { display: inline-block; pointer-events: none; }
-      #wuolah-dl-button.is-loading { min-width: 44px !important; width: 44px !important; padding: 0 !important; }
-      #wuolah-dl-button.is-loading .btn-label { display: none; }
-      #wuolah-dl-button .spinner {
-        display: none;
-        width: 22px;
-        height: 22px;
-        border: 3px solid rgba(255, 255, 255, 0.35);
-        border-top-color: #ffffff;
-        border-radius: 50%;
-        animation: wuolah-dl-spin 0.8s linear infinite;
-        box-sizing: border-box;
-        pointer-events: none;
-      }
-      #wuolah-dl-button.is-loading .spinner { display: block; }
+  function ensureProgressBar() {
+    if (document.getElementById('wuolah-dl-progress')) return;
+    const style = document.createElement('style');
+    style.id = 'wuolah-dl-style';
+    style.textContent = `
       @keyframes wuolah-dl-spin { to { transform: rotate(360deg); } }
       #wuolah-dl-progress {
         display: none;
@@ -1277,41 +1404,12 @@
         0% { left: -40%; }
         100% { left: 100%; }
       }
-      @media (max-width: 600px) {
-        #wuolah-dl-button { height: 40px !important; min-width: 96px !important; font-size: 13px !important; padding: 0 14px !important; }
-        #wuolah-dl-button.is-loading { width: 40px !important; height: 40px !important; min-width: 40px !important; }
-        #wuolah-dl-button .spinner { width: 20px; height: 20px; }
-      }
     `;
-    const style = document.createElement('style');
-    style.id = 'wuolah-dl-style';
-    style.textContent = css;
     (document.head || document.documentElement).appendChild(style);
-
-    const btn = document.createElement('button');
-    btn.id = 'wuolah-dl-button';
-    btn.type = 'button';
-    btn.title = 'Descargar PDF';
-    btn.innerHTML = '<span class="btn-label">Descargar</span><span class="spinner"></span>';
-
-    const wasMovedFn = makeButtonDraggable(btn);
-
-    btn.addEventListener('click', (ev) => {
-      if (wasMovedFn()) return;
-      ev.preventDefault();
-      ev.stopPropagation();
-      log('Clic en boton Descargar detectado');
-      handleDownloadClick();
-    });
 
     const bar = document.createElement('div');
     bar.id = 'wuolah-dl-progress';
-
-    document.body.appendChild(btn);
     document.body.appendChild(bar);
-
-    applySavedButtonPosition(btn);
-    window.addEventListener('resize', () => applySavedButtonPosition(btn));
   }
 
   async function triggerDownload(finalBuf, filename) {
@@ -1354,9 +1452,15 @@
     log(`Descarga lanzada: ${filename}`);
   }
 
-  async function handleDownloadClick() {
+  async function handleDownloadClick(triggerBtn) {
     if (isProcessing) {
       log('Ya hay una descarga en curso.');
+      return;
+    }
+    if (!isPreviewReady()) {
+      if (triggerBtn) setBtnBusy(triggerBtn, true, true);
+      ensurePreviewPolling();
+      log('Vista previa aun cargando; no se inicia la descarga.');
       return;
     }
     const docId = getCurrentDocId();
@@ -1365,7 +1469,7 @@
       return;
     }
 
-    setLoading(true);
+    setLoading(true, triggerBtn);
     try {
       log('Obteniendo PDF...');
       const decodedBuf = await getPdfBuffer(docId);
@@ -1408,7 +1512,7 @@
         }
       } catch (_) {}
     } finally {
-      setLoading(false);
+      setLoading(false, triggerBtn);
     }
   }
 
@@ -1461,60 +1565,50 @@
       setStored(CONFIG_KEY_USE_SHARE, useShareApi);
       log(`Usar menu compartir movil: ${useShareApi ? 'SI' : 'NO'}`);
     });
-
-    GM_registerMenuCommand('Restablecer posicion del boton', () => {
-      setStored(CONFIG_KEY_BTN_POS, null);
-      const btn = document.getElementById('wuolah-dl-button');
-      if (btn) {
-        btn.style.left = '';
-        btn.style.top = '';
-        btn.style.right = '';
-        btn.style.bottom = '';
-      }
-      log('Posicion del boton restablecida');
-    });
   }
 
   function init() {
-    log('Iniciando WuolahBetter v1.2.8');
+    log('Iniciando WuolahBetter v1.3.0');
     installNetworkHooks();
+    installNativeDownloadInterceptor();
     applyCleanUi();
     syncProUiStyle();
     registerMenus();
 
     const mount = () => {
-      ensureUI();
+      ensureProgressBar();
       applyCleanUi();
       syncProUiStyle();
-      scheduleProUiCleanup();
+      scheduleDomSync();
     };
     if (document.readyState === 'loading') {
       document.addEventListener('DOMContentLoaded', mount);
     } else {
       mount();
     }
-    window.addEventListener('load', () => scheduleProUiCleanup());
+    window.addEventListener('load', () => scheduleDomSync());
 
     const obs = new MutationObserver((mutations) => {
-      if (document.body && !document.getElementById('wuolah-dl-button')) ensureUI();
       const id = getCurrentDocId();
       if (id) lastSeenDocId = id;
 
-      if (hideProUi) {
-        let relevant = false;
-        for (const m of mutations) {
-          let node = m.target;
-          if (node && node.nodeType === 3) node = node.parentElement;
-          if (node && node.closest && node.closest('.rpv-core__page-layer, .rpv-core__inner-container, .rpv-core__document, canvas')) {
-            continue;
-          }
-          if ((m.addedNodes && m.addedNodes.length) || m.type === 'characterData' || m.type === 'attributes') {
-            relevant = true;
-            break;
-          }
+      let needsNativeSync = false;
+      let needsProCleanup = false;
+      for (const m of mutations) {
+        let node = m.target;
+        if (node && node.nodeType === 3) node = node.parentElement;
+        const inViewer = !!(node && node.closest && node.closest('.rpv-core__page-layer, .rpv-core__inner-container, .rpv-core__document, canvas'));
+        if (inViewer) {
+          needsNativeSync = true;
+          continue;
         }
-        if (relevant) scheduleProUiCleanup();
+        if ((m.addedNodes && m.addedNodes.length) || m.type === 'characterData' || m.type === 'attributes') {
+          needsNativeSync = true;
+          needsProCleanup = true;
+        }
       }
+      if (needsNativeSync) scheduleNativeStateSync();
+      if (needsProCleanup && hideProUi) scheduleProUiCleanup();
     });
     if (document.documentElement) {
       obs.observe(document.documentElement, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ['aria-label', 'title'] });
