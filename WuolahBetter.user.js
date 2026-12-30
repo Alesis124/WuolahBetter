@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         WuolahBetter
 // @namespace    https://github.com/Alesis124/WuolahBetter
-// @version      1.2.9
+// @version      1.3.0
 // @description  Mejoras para Wuolah: sustituye el boton nativo de descarga (PC y movil), bloqueado hasta que cargue la vista previa, con limpieza/reparacion de PDF, pagina 1 del visor, modo Pro en cliente y bloqueo de anuncios/analiticas.
 // @author       Alesis124
 // @license      MIT
@@ -209,7 +209,80 @@
     return /(?:obj|Catalog|Pages|endobj)/.test(s);
   }
 
-  function decodePdfBuffer(buf) {
+  // Comprueba el primer stream Flate que empieza en los primeros 1024 bytes.
+  // true = descomprime bien, false = esta corrupto, null = no hay ninguno.
+  async function primerStreamOk(u8) {
+    const texto = (a, b) => String.fromCharCode.apply(null, u8.subarray(a, b));
+    const m = /<<([^<>]*\/FlateDecode[^<>]*)>>\s*stream\r?\n/.exec(texto(0, 1024));
+    if (!m) return null;
+    const ini = m.index + m[0].length;
+    const len = /\/Length\s+(\d+)\b(?!\s+\d+\s+R)/.exec(m[1]);
+    let fin = len ? ini + Number(len[1]) : -1;
+    if (!len) {
+      const marca = new TextEncoder().encode('endstream');
+      for (let i = ini; i <= u8.length - marca.length; i++) {
+        if (marca.every((c, j) => u8[i + j] === c)) { fin = i; break; }
+      }
+      if (u8[fin - 1] === 10) fin--;
+      if (u8[fin - 1] === 13) fin--;
+    }
+    if (fin <= ini) return false;
+    try {
+      const ds = new Blob([u8.slice(ini, fin)]).stream().pipeThrough(new DecompressionStream('deflate'));
+      await new Response(ds).arrayBuffer();
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  async function decodePdfBuffer(buf) {
+    if (!buf || buf.byteLength < 5) return null;
+    // Wuolah aplica XOR 27 solo a los primeros N bytes y N cambia segun el PDF
+    const u8 = new Uint8Array(buf.slice(0));
+    let cifrados = 0;
+    const probarCon = (n) => {
+      const meta = Math.min(n, u8.length);
+      while (cifrados < meta) u8[cifrados++] ^= 27;
+      while (cifrados > meta) u8[--cifrados] ^= 27;
+      return isPdfBuffer(u8.buffer);
+    };
+
+    // Primero los tamanos habituales
+    let mejor = null, puntos = -1;
+    for (const n of [0, 128, 1024]) {
+      if (!probarCon(n)) continue;
+      const ok = await primerStreamOk(u8);
+      if (ok === true) {
+        log('PDF valido con XOR de', n, 'bytes');
+        return u8.buffer;
+      }
+      if (ok === null) {
+        // Sin stream que comprobar: gana el que deja mas palabras PDF legibles
+        const inicio = String.fromCharCode.apply(null, u8.subarray(0, 1024));
+        const total = (inicio.match(/endobj|endstream|\/Type|\/Filter|\/Length|\/Parent/g) || []).length;
+        if (total > puntos) { puntos = total; mejor = n; }
+      }
+    }
+
+    // Si ninguno descomprime, probar el resto de tamanos
+    for (let n = 1023; n >= 5; n--) {
+      if (probarCon(n) && (await primerStreamOk(u8)) === true) {
+        log('PDF valido con XOR de', n, 'bytes');
+        return u8.buffer;
+      }
+    }
+
+    if (mejor !== null) {
+      probarCon(mejor);
+      log('PDF descifrado con XOR de', mejor, 'bytes (sin stream de comprobacion)');
+      return u8.buffer;
+    }
+    warn('No se pudo verificar el descifrado; se usa el metodo antiguo.');
+    return decodePorCabecera(buf);
+  }
+
+  function decodePorCabecera(buf) {
     if (!buf || buf.byteLength < 5) return null;
     const u8 = new Uint8Array(buf);
 
@@ -298,15 +371,8 @@
   }
 
   function getDocumentNameFallback(docId) {
-    for (const el of document.querySelectorAll('h1,h2,h3,h4,span,p,div,a')) {
-      if (el.children.length > 0) continue;
-      const t = (el.textContent || '').trim();
-      if (/^[^\\/:*?"<>|]{1,120}\.pdf$/i.test(t)) return t;
-    }
-    const slugMatch = location.pathname.match(/\/([^/]+-pdf-\d+)/i);
-    if (slugMatch && slugMatch[1]) {
-      return slugMatch[1].replace(/-/g, ' ') + '.pdf';
-    }
+    const slug = location.pathname.match(/\/([^/]+)-pdf-\d+/i);
+    if (slug) return decodeURIComponent(slug[1]).replace(/-/g, ' ') + '.pdf';
     return docId ? `apuntes-${docId}.pdf` : 'APUNTES.pdf';
   }
 
@@ -320,15 +386,15 @@
     }
   }
 
-  function registerCapturedPdf(buf, source, url) {
+  async function registerCapturedPdf(buf, source, url) {
     if (!buf || buf.byteLength < 1024) return;
-    const candidate = decodePdfBuffer(buf);
+    const id = extractDocIdFromText(url) || extractDocIdFromText(location.pathname);
+    const candidate = await decodePdfBuffer(buf);
     if (!candidate) return;
     if (!isCompletePdfBuffer(candidate)) {
       log(`Ignorado posible chunk parcial (${source}), bytes=${candidate.byteLength}`);
       return;
     }
-    const id = extractDocIdFromText(url) || extractDocIdFromText(location.pathname);
     if (capturedPdfBuf && capturedDocId === id && capturedPdfBuf.byteLength > candidate.byteLength) return;
     capturedDocId = id;
     capturedPdfBuf = candidate.slice(0);
@@ -960,7 +1026,7 @@
       try {
         log('Descargando PDF desde CDN:', url);
         const raw = await gmRequest({ url, responseType: 'arraybuffer' });
-        const decoded = decodePdfBuffer(raw);
+        const decoded = await decodePdfBuffer(raw);
         if (decoded) return decoded;
       } catch (e) {
         log('Fallo en', url, e.message);
@@ -1294,6 +1360,17 @@
     }
   }
 
+  // GulagCleaner puede vaciar un PDF que no reconoce: solo vale si conserva las paginas
+  async function limpiezaValida(original, limpio) {
+    const contar = async (buf) => {
+      try { return (await loadPdfDocSanitized(buf.slice(0))).getPageCount(); } catch (_) { return 0; }
+    };
+    const antes = await contar(original);
+    const despues = await contar(limpio);
+    log(`Paginas antes de limpiar: ${antes}, despues: ${despues}`);
+    return despues > 0 && despues >= antes / 3;
+  }
+
   async function processPdfWithCanvasPage1(inputBuf) {
     const pdfLib = getPdfLib();
     if (!pdfLib || !pdfLib.PDFDocument) {
@@ -1480,9 +1557,11 @@
       let workingBuf = decodedBuf;
       try {
         const cleaned = await cleanWithGulag(decodedBuf);
-        if (cleaned) {
+        if (cleaned && (await limpiezaValida(decodedBuf, cleaned))) {
           workingBuf = cleaned;
           log('Usando PDF limpio de GulagCleaner.');
+        } else if (cleaned) {
+          warn('GulagCleaner perdio paginas; se descarga el PDF sin limpiar.');
         }
       } catch (e) {
         warn('GulagCleaner fallo:', e.message);
@@ -1567,8 +1646,18 @@
     });
   }
 
+  // Wuolah cambia de documento sin recargar y se quedaba el PDF anterior en memoria
+  function recargarAlCambiarDeDocumento() {
+    const inicial = extractDocIdFromText(location.pathname);
+    setInterval(() => {
+      const actual = extractDocIdFromText(location.pathname);
+      if (actual && actual !== inicial) location.reload();
+    }, 300);
+  }
+
   function init() {
-    log('Iniciando WuolahBetter v1.2.9');
+    recargarAlCambiarDeDocumento();
+    log('Iniciando WuolahBetter v1.3.0');
     installNetworkHooks();
     installNativeDownloadInterceptor();
     applyCleanUi();
