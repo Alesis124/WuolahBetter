@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         WuolahBetter
 // @namespace    https://github.com/Alesis124/WuolahBetter
-// @version      1.3.0
+// @version      1.2.9
 // @description  Mejoras para Wuolah: sustituye el boton nativo de descarga (PC y movil), bloqueado hasta que cargue la vista previa, con limpieza/reparacion de PDF, pagina 1 del visor, modo Pro en cliente y bloqueo de anuncios/analiticas.
 // @author       Alesis124
 // @license      MIT
@@ -1568,7 +1568,7 @@
   }
 
   function init() {
-    log('Iniciando WuolahBetter v1.3.0');
+    log('Iniciando WuolahBetter v1.2.9');
     installNetworkHooks();
     installNativeDownloadInterceptor();
     applyCleanUi();
