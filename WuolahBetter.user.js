@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         WuolahBetter
 // @namespace    https://github.com/Alesis124/WuolahBetter
-// @version      1.2.7
-// @description  Mejoras para Wuolah: descarga y reparacion de PDF (PC y movil), pagina 1 del visor, modo Pro en cliente, bloqueo de anuncios/analiticas.
+// @version      1.2.8
+// @description  Mejoras para Wuolah: descarga y reparacion de PDF (PC y movil), pagina 1 del visor, modo Pro en cliente, bloqueo de anuncios/analiticas y ocultacion de avisos no-PRO.
 // @author       Alesis124
 // @license      MIT
 // @homepageURL  https://github.com/Alesis124/WuolahBetter
@@ -56,6 +56,7 @@
   const CONFIG_KEY_COPY_PAGE1 = 'wuolah_better_copy_page1_canvas';
   const CONFIG_KEY_BTN_POS = 'wuolah_better_button_pos';
   const CONFIG_KEY_USE_SHARE = 'wuolah_better_use_share';
+  const CONFIG_KEY_HIDE_PRO_UI = 'wuolah_better_hide_pro_ui';
 
   const isTouchDevice = ('ontouchstart' in window) || navigator.maxTouchPoints > 0;
   const isMobileUA = /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(navigator.userAgent);
@@ -73,6 +74,25 @@
     #subject_layout div.chakra-stack.css-vhl2wk,
     #subject_layout div.css-l0afcj { display: none; }
   `;
+
+  const PRO_UI_CSS = `
+    [data-wb-pro-hidden="1"] { display: none !important; }
+    iframe[src*="googlesyndication"],
+    iframe[src*="doubleclick"],
+    iframe[src*="imasdk.googleapis"],
+    iframe[src*="fundingchoicesmessages"],
+    iframe[src*="nexx360"],
+    iframe[src*="adservice"],
+    ins.adsbygoogle,
+    [id^="google_ads_iframe"],
+    [id*="div-gpt-ad"],
+    [data-ad-slot],
+    [data-google-query-id] { display: none !important; }
+  `;
+
+  const UPSELL_CLEAN_RE = /^(hazte pro(\+)?|hazte pro plus|pro plus|pro\+|pasate a pro(\+)?|actualiza a pro(\+)?|mejora a pro(\+)?|desbloquea con pro(\+)?|desbloquea el pro(\+)?|free)$/;
+  const UPSELL_CONTAINS_RE = /\b(hazte pro(\+)?|pasate a pro(\+)?|actualiza a pro(\+)?|mejora a pro(\+)?|pro plus)\b/;
+  const PAYWALL_CLEAN_RE = /(acceso limitado a este documento|limitamos los archivos|pidele al creador|para asegurar la maxima velocidad|desbloquea este documento|solo para (usuarios )?pro|hazte pro para|documento disponible solo para pro|sube el documento en varias partes)/;
 
   const log = (...a) => console.log(LOG_PREFIX, ...a);
   const warn = (...a) => console.warn(LOG_PREFIX, ...a);
@@ -109,9 +129,10 @@
   let cleanUi = boolConf(CONFIG_KEY_CLEAN_UI, false);
   let copyPage1FromViewer = boolConf(CONFIG_KEY_COPY_PAGE1, true);
   let useShareApi = boolConf(CONFIG_KEY_USE_SHARE, false);
+  let hideProUi = boolConf(CONFIG_KEY_HIDE_PRO_UI, true);
 
   let capturedPdfBuf = null;
-  let capturedDocId = null; // a que documento pertenece la captura
+  let capturedDocId = null;
   let lastSeenDocId = null;
   let seenPdfUrls = [];
   let isProcessing = false;
@@ -159,23 +180,19 @@
     return /(?:obj|Catalog|Pages|endobj)/.test(s);
   }
 
-  // CORREGIDO v1.2.4: Wuolah ofusca 1024 bytes con XOR-27
   function decodePdfBuffer(buf) {
     if (!buf || buf.byteLength < 5) return null;
     const u8 = new Uint8Array(buf);
 
-    // 1) Si ya es %PDF- y el cuerpo parece valido, devolver tal cual (PC createObjectURL)
     if (isPdfBuffer(buf) && looksLikeValidPdfBody(u8)) {
       return buf;
     }
 
-    // 2) XOR-27 sobre los primeros 1024 bytes (cabecera real de Wuolah)
     const dec1024 = xor27WithLimit(buf, 1024);
     if (isPdfBuffer(dec1024.buffer) && looksLikeValidPdfBody(dec1024)) {
       return dec1024.buffer;
     }
 
-    // 3) Si los primeros 5 bytes ya eran %PDF- pero el cuerpo estaba ofuscado, XOR solo 5..1024
     if (isPdfBuffer(buf)) {
       const decBody = new Uint8Array(buf.slice(0));
       const limit = Math.min(1024, decBody.length);
@@ -185,7 +202,6 @@
       }
     }
 
-    // 4) Respaldo XOR-27 100 bytes por si acaso
     const dec100 = xor27WithLimit(buf, 100);
     if (isPdfBuffer(dec100.buffer)) {
       return dec100.buffer;
@@ -284,7 +300,6 @@
       return;
     }
     const id = extractDocIdFromText(url) || extractDocIdFromText(location.pathname);
-    // solo se conserva el mayor si es del mismo documento
     if (capturedPdfBuf && capturedDocId === id && capturedPdfBuf.byteLength > candidate.byteLength) return;
     capturedDocId = id;
     capturedPdfBuf = candidate.slice(0);
@@ -314,7 +329,6 @@
       } catch (_) {}
     }
     const lista = Array.from(urls);
-    // si ninguna coincide con el documento, la mas reciente primero
     if (docId && !lista.some(u => extractDocIdFromText(u) === docId)) lista.reverse();
     return lista;
   }
@@ -325,6 +339,206 @@
 
   function patchJsonResponse(res, transform) {
     try { res.json = () => res.clone().json().then(transform); } catch (_) {}
+  }
+
+  function patchProFlagsDeep(obj) {
+    if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return obj;
+    const out = { ...obj };
+    if ('isPro' in out) out.isPro = true;
+    if ('isProPlus' in out) out.isProPlus = true;
+    if ('pro' in out && typeof out.pro === 'boolean') out.pro = true;
+    if ('isProUser' in out) out.isProUser = true;
+    if ('isPremium' in out) out.isPremium = true;
+    if ('requiresPro' in out) out.requiresPro = false;
+    if ('isProRequired' in out) out.isProRequired = false;
+    if ('proRequired' in out) out.proRequired = false;
+    if ('blocked' in out && typeof out.blocked === 'boolean') out.blocked = false;
+    if ('isBlocked' in out && typeof out.isBlocked === 'boolean') out.isBlocked = false;
+    if ('locked' in out && typeof out.locked === 'boolean') out.locked = false;
+    if ('isLocked' in out && typeof out.isLocked === 'boolean') out.isLocked = false;
+    if ('canDownload' in out && typeof out.canDownload === 'boolean') out.canDownload = true;
+    if ('canView' in out && typeof out.canView === 'boolean') out.canView = true;
+    if ('hasAccess' in out && typeof out.hasAccess === 'boolean') out.hasAccess = true;
+    if (out.user && typeof out.user === 'object' && !Array.isArray(out.user)) {
+      out.user = patchProFlagsDeep(out.user);
+    }
+    if (out.data && typeof out.data === 'object' && !Array.isArray(out.data)) {
+      out.data = patchProFlagsDeep(out.data);
+    }
+    return out;
+  }
+
+  // =========================================================================
+  // OCULTAR AVISOS NO-PRO, UPSELLS Y ANUNCIOS
+  // =========================================================================
+  let proUiStyleEl = null;
+  let proUiCleanupTimer = null;
+
+  function syncProUiStyle() {
+    if (hideProUi) {
+      if (!proUiStyleEl) {
+        proUiStyleEl = document.createElement('style');
+        proUiStyleEl.id = 'wuolah-pro-ui-style';
+        proUiStyleEl.textContent = PRO_UI_CSS;
+        (document.head || document.documentElement).appendChild(proUiStyleEl);
+      }
+    } else {
+      if (proUiStyleEl) {
+        proUiStyleEl.remove();
+        proUiStyleEl = null;
+      }
+      document.querySelectorAll('[data-wb-pro-hidden="1"]').forEach(el => el.removeAttribute('data-wb-pro-hidden'));
+    }
+  }
+
+  function normalizeUiText(s) {
+    return String(s || '')
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase()
+      .replace(/[^a-z0-9\s+]/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
+
+  function isExcludedFromProUi(el) {
+    if (!el || !el.closest) return false;
+    return !!el.closest('#wuolah-dl-button, #wuolah-dl-status, #wuolah-dl-progress, #wuolah-dl-style, .rpv-core__page-layer, .rpv-core__inner-container, canvas');
+  }
+
+  function markProHidden(el) {
+    if (!el || el === document.body || el === document.documentElement) return;
+    if (el.getAttribute('data-wb-pro-hidden') === '1') return;
+    el.setAttribute('data-wb-pro-hidden', '1');
+  }
+
+  function hideCardFor(el) {
+    if (!el || isExcludedFromProUi(el)) return;
+    let card = el;
+    let cur = el;
+    for (let depth = 0; depth < 6 && cur && cur.parentElement; depth++) {
+      const p = cur.parentElement;
+      if (!p || p === document.body || p === document.documentElement) break;
+      if (isExcludedFromProUi(p)) break;
+      const pTxt = (p.textContent || '').replace(/\s+/g, ' ').trim();
+      if (pTxt.length > 450) break;
+      card = p;
+      cur = p;
+      try {
+        const cs = getComputedStyle(p);
+        if (parseFloat(cs.borderRadius) > 0 && cs.backgroundColor !== 'rgba(0, 0, 0, 0)' && cs.backgroundColor !== 'transparent') {
+          break;
+        }
+      } catch (_) {}
+    }
+    markProHidden(card);
+  }
+
+  function applyProUiCleanup() {
+    if (!hideProUi || !document.body) return;
+
+    // 1) iframes y contenedores de anuncios
+    try {
+      document.querySelectorAll('iframe').forEach(iframe => {
+        const src = (iframe.getAttribute('src') || '').toLowerCase();
+        if (/googlesyndication|doubleclick|imasdk|fundingchoices|nexx360|adservice|prebid/.test(src)) {
+          markProHidden(iframe);
+          const parent = iframe.parentElement;
+          if (parent && !isExcludedFromProUi(parent) && parent.children.length <= 2 && (parent.textContent || '').trim().length < 80) {
+            markProHidden(parent);
+          }
+        }
+      });
+      document.querySelectorAll('ins.adsbygoogle, [id^="google_ads_iframe"], [id*="div-gpt-ad"], [data-ad-slot], [data-google-query-id]').forEach(el => markProHidden(el));
+    } catch (_) {}
+
+    // 2) Botones, enlaces y textos de upsell
+    try {
+      const candidates = document.querySelectorAll('button, a, [role="button"], span, p, h1, h2, h3, h4, h5, h6, b, strong, small, label, li, div');
+      candidates.forEach(el => {
+        if (isExcludedFromProUi(el)) return;
+        if (el.getAttribute('data-wb-pro-hidden') === '1') return;
+
+        const isInteractive = el.tagName === 'BUTTON' || el.tagName === 'A' || el.getAttribute('role') === 'button';
+        if (!isInteractive && el.children && el.children.length > 0) {
+          // Permitir solo si todos los hijos son SVG/BR/PATH (botones con icono)
+          const hasNonSvgChild = Array.from(el.children).some(c => !['SVG', 'PATH', 'BR'].includes(c.tagName));
+          if (hasNonSvgChild) return;
+        }
+
+        const rawTxt = (el.textContent || '').replace(/\s+/g, ' ').trim();
+        if (!rawTxt || rawTxt.length > 300) return;
+
+        const cleanTxt = normalizeUiText(rawTxt);
+
+        if (UPSELL_CLEAN_RE.test(cleanTxt)) {
+          const btn = el.closest('button, a, [role="button"]');
+          if (btn && !isExcludedFromProUi(btn)) {
+            markProHidden(btn);
+            return;
+          }
+          if (cleanTxt === 'free') {
+            const ctx = normalizeUiText((el.parentElement ? el.parentElement.textContent : '') + ' ' + (el.parentElement && el.parentElement.parentElement ? el.parentElement.parentElement.textContent : ''));
+            const inHeader = !!el.closest('header, nav');
+            if (inHeader || /user \d+|@user /.test(ctx)) {
+              markProHidden(el);
+            }
+            return;
+          }
+          markProHidden(el);
+          return;
+        }
+
+        if (UPSELL_CONTAINS_RE.test(cleanTxt)) {
+          if (cleanTxt.length <= 80) {
+            const btn = el.closest('button, a, [role="button"]');
+            if (btn && !isExcludedFromProUi(btn)) markProHidden(btn);
+            else markProHidden(el);
+          } else {
+            hideCardFor(el);
+          }
+          return;
+        }
+
+        if (PAYWALL_CLEAN_RE.test(cleanTxt)) {
+          hideCardFor(el);
+        }
+      });
+    } catch (_) {}
+
+    // 3) Anuncios con etiqueta "Publicidad" / "Anuncio"
+    try {
+      document.querySelectorAll('span, p, div, aside, section').forEach(el => {
+        if (isExcludedFromProUi(el)) return;
+        if (el.children && el.children.length > 0) return;
+        const txt = normalizeUiText(el.textContent);
+        if (txt === 'publicidad' || txt === 'anuncio' || txt === 'patrocinado') {
+          const cont = el.closest('aside, section, div');
+          if (cont && !isExcludedFromProUi(cont)) markProHidden(cont);
+        }
+      });
+    } catch (_) {}
+
+    // 4) Atributos aria-label / title de upsell
+    try {
+      document.querySelectorAll('[aria-label], [title]').forEach(el => {
+        if (isExcludedFromProUi(el)) return;
+        const a = normalizeUiText((el.getAttribute('aria-label') || '') + ' ' + (el.getAttribute('title') || ''));
+        if (UPSELL_CONTAINS_RE.test(a)) {
+          const btn = el.closest('button, a, [role="button"]');
+          if (btn && !isExcludedFromProUi(btn)) markProHidden(btn);
+        }
+      });
+    } catch (_) {}
+  }
+
+  function scheduleProUiCleanup() {
+    if (!hideProUi) return;
+    if (proUiCleanupTimer) return;
+    proUiCleanupTimer = setTimeout(() => {
+      proUiCleanupTimer = null;
+      applyProUiCleanup();
+    }, 250);
   }
 
   function installNetworkHooks() {
@@ -347,16 +561,25 @@
             try {
               if (!res || !res.ok) return;
               const path = getPathname(res.url || url);
-              if (proMode && /^\/v2\/me$/.test(path)) {
-                patchJsonResponse(res, (d) => ({ ...d, isPro: true, isProPlus: true }));
+              const ct = (res.headers.get('content-type') || '').toLowerCase();
+
+              if (proMode && /^\/v2\/me(\/|$)/.test(path)) {
+                patchJsonResponse(res, (d) => ({ ...patchProFlagsDeep(d), isPro: true, isProPlus: true }));
+              } else if (proMode && /^\/v2\/(documents?|views?|subjects?|community|files?)(\/|$)/.test(path) && ct.includes('json')) {
+                patchJsonResponse(res, (d) => patchProFlagsDeep(d));
               }
-              if (noUiAds && /^\/v2\/a-d-s$/.test(path)) {
+
+              if (noUiAds && /^\/v2\/a-d-s(\/|$)/.test(path)) {
                 patchJsonResponse(res, () => ({ items: [] }));
               }
-              const ct = (res.headers.get('content-type') || '').toLowerCase();
+
               const cr = res.headers.get('content-range') || '';
               if (!cr && (ct.includes('pdf') || ct.includes('octet-stream') || /\.pdf(\?|$)/i.test(res.url || url))) {
                 res.clone().arrayBuffer().then(buf => registerCapturedPdf(buf, 'fetch', res.url || url)).catch(() => {});
+              }
+
+              if (hideProUi && (ct.includes('json') || path.startsWith('/v2/'))) {
+                scheduleProUiCleanup();
               }
             } catch (_) {}
           }).catch(() => {});
@@ -395,6 +618,7 @@
                   this.response.arrayBuffer().then(b => registerCapturedPdf(b, 'xhr-blob', u)).catch(() => {});
                 }
               }
+              if (hideProUi) scheduleProUiCleanup();
             } catch (_) {}
           });
           return origSend.apply(this, arguments);
@@ -718,10 +942,8 @@
   }
 
   // =========================================================================
-  // PDF-LIB CON SANEAMIENTO SEGURO (sin destruir 2 0 R)
+  // PDF-LIB CON SANEAMIENTO SEGURO Y RECONSTRUCCION DE /Pages
   // =========================================================================
-  // v1.2.5: si falta el objeto /Pages (pasa tras GulagCleaner), se reconstruye
-  // a partir de las paginas que siguen en el archivo.
   function reconstruirIndicePaginas(pdfDoc, pdfLib) {
     const { PDFName, PDFDict, PDFPageLeaf, PDFPageTree, PDFNumber, PDFRef, PDFNull } = pdfLib;
     const ctx = pdfDoc.context;
@@ -738,7 +960,6 @@
     arbol.set(PDFName.of('Count'), PDFNumber.of(hojas.length));
     ctx.assign(refPages, arbol);
 
-    // Rellena los huecos de numeracion para evitar errores de XRef
     for (let n = 1; n <= ctx.largestObjectNumber; n++) {
       const ref = PDFRef.of(n);
       if (!ctx.lookup(ref)) ctx.assign(ref, PDFNull);
@@ -789,7 +1010,7 @@
       if (foundRefs.length > 0) {
         let replacedAny = false;
         for (const ref of foundRefs) {
-          if (ref.num === '2' && ref.gen === '0') continue; // no romper /Pages
+          if (ref.num === '2' && ref.gen === '0') continue;
           const key = `${ref.num} ${ref.gen} R`;
           if (replacedSet.has(key)) continue;
           replacedSet.add(key);
@@ -805,8 +1026,6 @@
 
       if (pdfDoc) {
         try {
-          // Si hubo que reconstruir el indice, GulagCleaner tambien se ha dejado
-          // la pagina 1: la primera que queda es en realidad la 2.
           if (reconstruirIndicePaginas(pdfDoc, pdfLib)) pdfDoc.wbSinPagina1 = true;
           const count = pdfDoc.getPageCount();
           if (count > 0) {
@@ -838,8 +1057,6 @@
     throw new Error('pdf-lib no pudo cargar el PDF tras sanear referencias.');
   }
 
-  // v1.2.7: si la pagina 1 esta rota, pdf-lib la salta y la primera que ve
-  // es la 2. En ese caso hay que insertar sin borrar nada.
   function faltaPagina1(pdfDoc, pdfLib) {
     const { PDFName, PDFDict, PDFArray } = pdfLib;
     let nodo = pdfDoc.catalog.lookup(PDFName.of('Pages'));
@@ -892,10 +1109,9 @@
             }
           } catch (_) {}
 
-          const perdida = pdfDoc.wbSinPagina1 || faltaPagina1(pdfDoc, pdfLib); // antes de insertar
+          const perdida = pdfDoc.wbSinPagina1 || faltaPagina1(pdfDoc, pdfLib);
           const newPage = pdfDoc.insertPage(0, [width, height]);
           newPage.drawImage(pngImage, { x: 0, y: 0, width, height });
-          // La original se quita al final: si algo falla antes, no se pierde
           if (perdida) log('La pagina 1 original no se podia leer: se inserta sin borrar ninguna.');
           else pdfDoc.removePage(1);
           log('Pagina 1 reemplazada con la captura del visor.');
@@ -1224,6 +1440,16 @@
       log(`Limpiar distracciones CSS: ${cleanUi ? 'SI' : 'NO'}`);
     });
 
+    GM_registerMenuCommand(`Ocultar avisos no-PRO y anuncios: ${hideProUi ? 'SI' : 'NO'}`, () => {
+      hideProUi = !hideProUi;
+      setStored(CONFIG_KEY_HIDE_PRO_UI, hideProUi);
+      syncProUiStyle();
+      if (hideProUi) {
+        applyProUiCleanup();
+      }
+      log(`Ocultar avisos no-PRO y anuncios: ${hideProUi ? 'SI' : 'NO'}`);
+    });
+
     GM_registerMenuCommand(`Copiar pagina 1 del visor: ${copyPage1FromViewer ? 'SI' : 'NO'}`, () => {
       copyPage1FromViewer = !copyPage1FromViewer;
       setStored(CONFIG_KEY_COPY_PAGE1, copyPage1FromViewer);
@@ -1250,27 +1476,48 @@
   }
 
   function init() {
-    log('Iniciando WuolahBetter v1.2.7');
+    log('Iniciando WuolahBetter v1.2.8');
     installNetworkHooks();
     applyCleanUi();
+    syncProUiStyle();
     registerMenus();
 
     const mount = () => {
       ensureUI();
       applyCleanUi();
+      syncProUiStyle();
+      scheduleProUiCleanup();
     };
     if (document.readyState === 'loading') {
       document.addEventListener('DOMContentLoaded', mount);
     } else {
       mount();
     }
-    const obs = new MutationObserver(() => {
+    window.addEventListener('load', () => scheduleProUiCleanup());
+
+    const obs = new MutationObserver((mutations) => {
       if (document.body && !document.getElementById('wuolah-dl-button')) ensureUI();
       const id = getCurrentDocId();
       if (id) lastSeenDocId = id;
+
+      if (hideProUi) {
+        let relevant = false;
+        for (const m of mutations) {
+          let node = m.target;
+          if (node && node.nodeType === 3) node = node.parentElement;
+          if (node && node.closest && node.closest('.rpv-core__page-layer, .rpv-core__inner-container, .rpv-core__document, canvas')) {
+            continue;
+          }
+          if ((m.addedNodes && m.addedNodes.length) || m.type === 'characterData' || m.type === 'attributes') {
+            relevant = true;
+            break;
+          }
+        }
+        if (relevant) scheduleProUiCleanup();
+      }
     });
     if (document.documentElement) {
-      obs.observe(document.documentElement, { childList: true, subtree: true });
+      obs.observe(document.documentElement, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ['aria-label', 'title'] });
     }
   }
 
