@@ -21,7 +21,9 @@ Ese archivo no se podía usar tal cual: tenía el principio cifrado, a veces err
 - Permite descargar desde las tarjetas de las listas: abre el documento y lo descarga al cargar.
 - Limpia el PDF y repara referencias rotas y el índice de páginas.
 - Recupera la primera página si falta o está en blanco.
-- Marca como **MAQUETA** las vistas previas de Super Wuolah que solo tienen texto de relleno.
+- Sustituye **Compartir**: envía el PDF ya procesado. Si el navegador no permite enviar el archivo, comparte el enlace; si no hay menú de compartir, copia el enlace y descarga el PDF.
+- Hace que **Descargar**, en el menú de tres puntos, descargue directamente.
+- Marca como **MAQUETA** las tarjetas destacadas de Super Wuolah.
 - Oculta anuncios y avisos para pasarse a Pro, y bloquea analíticas.
 
 ## En el móvil
@@ -32,7 +34,7 @@ Ese archivo no se podía usar tal cual: tenía el principio cifrado, a veces err
 | Android | Edge | [Instalar](instalacion/README.md#edge-android) |
 | iPhone y iPad | Safari, con Tampermonkey de la App Store (de pago) | [Instalar](instalacion/README.md#safari) |
 
-Chrome para Android no admite la extensión. En móvil y tableta se abre el menú del sistema para enviar o guardar el PDF. Si el navegador no lo permite, se descarga directamente.
+Chrome para Android no admite la extensión. En móvil y tableta el PDF se descarga directamente. Si activas **Usar menu compartir movil al descargar**, se abre el menú del sistema para enviarlo o guardarlo.
 
 ## Cómo se procesa el documento
 
@@ -55,7 +57,7 @@ El resto de páginas no se convierte en imagen. El script tampoco comprime el PD
 
 ## Maquetas de Super Wuolah
 
-Algunas tarjetas de Super Wuolah enseñan una vista previa que es una plantilla con *Lorem ipsum*, sin apuntes reales. El script les pone el sello **MAQUETA** y quita el desenfoque para que se vea que es texto de relleno. No desbloquea ningún contenido de pago, porque en esa vista previa no lo hay.
+Algunas tarjetas de Super Wuolah enseñan una vista previa que es una plantilla con *Lorem ipsum*, sin apuntes reales. El script pone el sello **MAQUETA** a todas las tarjetas destacadas, sin comprobar su contenido. Con la opción activada, además quita el desenfoque para que se vea el texto de relleno. No desbloquea ningún contenido de pago, porque en esa vista previa no lo hay.
 
 El botón **Ver apuntes reales** lo añade WuolahBetter. No lleva a un original de la maqueta: abre el primer documento de la misma asignatura que encuentre en la página, o la página de la asignatura si no hay ninguno.
 
@@ -69,7 +71,7 @@ Guía paso a paso: [Ordenador](instalacion/README.md#ordenador) · [Android con 
 
 ## Opciones
 
-Vienen todas activadas. Se cambian desde el menú de Tampermonkey y la página se recarga sola.
+Se cambian desde el menú de Tampermonkey. Recarga la página después para asegurarte de que se aplican.
 
 | Opción del menú | Por defecto | Qué hace |
 | --- | :---: | --- |
@@ -77,16 +79,17 @@ Vienen todas activadas. Se cambian desde el menú de Tampermonkey y la página s
 | Bloquear analiticas | Sí | Vacía los eventos que Wuolah envía a `/v2/events`. |
 | Quitar anuncios de interfaz | Sí | Vacía la lista de anuncios que pide la web. |
 | Ocultar avisos no-PRO y anuncios | Sí | Oculta banners, botones de «Hazte Pro» y huecos de publicidad. |
-| Limpiar distracciones CSS | Sí | Oculta los bloques sociales y secundarios. |
+| Limpiar distracciones CSS | No | Oculta los bloques sociales y secundarios. |
 | Ver maqueta de Super sin desenfoque | Sí | Muestra el texto de relleno de las maquetas. |
 | Copiar pagina 1 del visor | Sí | Recupera la primera página cuando falta o está en blanco. |
-| Usar menu compartir movil | Sí | En móvil y tableta, abre el menú de compartir en lugar de descargar. |
+| Usar menu compartir movil al descargar | No | En móvil y tableta, abre el menú de compartir en lugar de descargar. |
 
 ## Límites
 
 - Wuolah puede cambiar su web en cualquier momento y romper alguna parte del script.
 - Si el visor no llega a dibujar la primera página, puede quedarse en blanco.
 - No todos los PDF dañados se pueden reparar.
+- El enlace que se comparte o se copia apunta al archivo original del CDN, que sigue cifrado y puede no abrirse.
 
 ## Autoría y licencia
 
