@@ -4,7 +4,7 @@ Userscript de [Alesis124](https://github.com/Alesis124) para Tampermonkey. Usa e
 
 **Funciona en ordenador y en móvil**, con el mismo script y sin instalar otra aplicación aparte de Tampermonkey.
 
-**[Instalar WuolahBetter](https://raw.githubusercontent.com/Alesis124/WuolahBetter/main/WuolahBetter.user.js)** · [Guía con capturas](instalacion/README.md) · [Antes y después en mi porfolio](https://alesis.es/proyectos/wuolahbetter) · [Versiones](https://github.com/Alesis124/WuolahBetter/releases)
+**[Instalar WuolahBetter](https://github.com/Alesis124/WuolahBetter/blob/main/instalacion/README.md)** · [Guía con capturas](instalacion/README.md) · [Antes y después en mi porfolio](https://alesis.es/proyectos/wuolahbetter) · [Versiones](https://github.com/Alesis124/WuolahBetter/releases)
 
 > [!WARNING]
 > Proyecto independiente, sin relación con Wuolah. El script se salta la descarga oficial y quita publicidad, que es parte de cómo se financian la plataforma y quienes suben apuntes. Es probable que esto vaya contra las condiciones de uso de Wuolah y que tu cuenta corra riesgo. Úsalo con documentos tuyos o que tengas permiso para descargar, y no redistribuyas apuntes de otras personas.
