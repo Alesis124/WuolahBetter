@@ -1,8 +1,8 @@
-# Cómo instalar Tampermonkey
+# Cómo instalar WuolahBetter
 
 [Volver a WuolahBetter](../README.md) · [Ver la guía en PDF](../Guia-Tampermonkey.pdf) · [Descargar el PDF](https://raw.githubusercontent.com/Alesis124/WuolahBetter/main/Guia-Tampermonkey.pdf)
 
-Elige tu navegador y sigue los números de las capturas. Al terminar podrás comprobar que Tampermonkey funciona con **Example Test**, un script de prueba de Redcodi que solo se ejecuta en [example.com](https://example.com/).
+La instalación tiene tres partes: instalar Tampermonkey, comprobar que funciona con **Example Test** (un script de prueba de Redcodi que solo se ejecuta en [example.com](https://example.com/)) e instalar WuolahBetter. Si ya usas Tampermonkey con otros scripts, ve directamente a [instalar WuolahBetter](#wuolahbetter).
 
 > [!TIP]
 > En el móvil, abre el enlace del script en el mismo navegador en el que has instalado Tampermonkey. Si se abre en otra aplicación, mantén pulsado el enlace, cópialo y pégalo en la barra de direcciones del navegador correcto.
@@ -16,7 +16,7 @@ Elige tu navegador y sigue los números de las capturas. Al terminar podrás com
 | Android | Edge | [Instalar en Edge](#edge-android) |
 | iPhone o iPad | Safari | [Instalar en Safari](#safari) |
 
-**Después de instalar la extensión** · [Abrir el enlace de prueba](#prueba) · [Usar el panel de control](#panel) · [Comprobar el resultado](#resultado) · [Resolver problemas](#ayuda)
+**Después de instalar la extensión** · [Abrir el enlace de prueba](#prueba) · [Usar el panel de control](#panel) · [Comprobar el resultado](#resultado) · [Instalar WuolahBetter](#wuolahbetter) · [Resolver problemas](#ayuda)
 
 <a name="ordenador"></a>
 ## En el ordenador
@@ -130,7 +130,7 @@ Si ya lo has instalado, [comprueba el resultado](#resultado). Si se descarga un 
 
 <img src="imagenes/panel.png" alt="Pasos 1 y 2. Icono de Tampermonkey y opción Dashboard del menú." width="340">
 
-3. Busca **Instalar desde URL** y pega la dirección del [enlace de prueba](#prueba). La captura hace referencia a la página 8 del PDF.
+3. Busca **Instalar desde URL** y pega la dirección del [enlace de prueba](#prueba) o la de [WuolahBetter](#wuolahbetter).
 4. Pulsa **Instalar**. Revisa los datos del script antes de confirmar.
 
 <img src="imagenes/instalar-url.png" alt="Pasos 3 y 4. Campo Install from URL y botón Install." width="710">
@@ -145,6 +145,29 @@ Abre **[example.com](https://example.com/)** en el mismo navegador y perfil. Si 
 <img src="imagenes/resultado.png" alt="A la izquierda, la página original. A la derecha, el resultado con la palabra test arriba a la izquierda." width="710">
 
 Si ves la palabra **test** arriba a la izquierda sobre un fondo blanco, el ejemplo funciona. Para recuperar la página original, entra en **Panel de control**, desactiva o elimina **Example Test** y vuelve a cargar la página.
+
+<a name="wuolahbetter"></a>
+## Instalar WuolahBetter
+
+> [!WARNING]
+> WuolahBetter no es de Wuolah, se salta su descarga oficial y puede ir contra sus condiciones de uso. Lee el [aviso del README](../README.md) antes de instalarlo.
+
+**[Instalar WuolahBetter](https://raw.githubusercontent.com/Alesis124/WuolahBetter/main/WuolahBetter.user.js)**
+
+<img src="imagenes/wuolahbetter-qr.png" alt="Código QR del enlace de instalación de WuolahBetter." width="180">
+
+1. Abre el enlace en el navegador donde tienes Tampermonkey. En el móvil también puedes escanear el QR.
+2. Comprueba el nombre **WuolahBetter**, el autor **Alesis124** y que se ejecuta en **wuolah.com**. Tampermonkey mostrará además los permisos y los dominios a los que se conecta. Pulsa **Instalar**.
+3. Si aparece el código en pantalla o se descarga un archivo, copia esta dirección y pégala en [Instalar desde URL](#panel):
+
+```text
+https://raw.githubusercontent.com/Alesis124/WuolahBetter/main/WuolahBetter.user.js
+```
+
+4. Abre o recarga [Wuolah](https://wuolah.com/) y entra en un documento. Espera a que se vea la primera página: el botón **Descargar** muestra un círculo de carga hasta que la vista previa está lista.
+5. Pulsa **Descargar**. Las opciones del script están en el menú de Tampermonkey y se explican en el [README](../README.md#opciones).
+
+Tampermonkey busca las actualizaciones en esa misma dirección. Para forzarlo, entra en **Panel de control → Utilidades** o usa la opción de buscar actualizaciones del menú de la extensión.
 
 <a name="ayuda"></a>
 ## Solución de problemas
@@ -165,6 +188,24 @@ Mantén pulsado el enlace, copia su dirección y pégala en el navegador donde h
 <summary>La extensión está instalada, pero sigo viendo la página original</summary>
 
 Comprueba que Tampermonkey y Example Test estén activados. Revisa el [permiso de Chrome o Edge](#permiso) o el [acceso de Safari](#safari). Abre una pestaña normal en el mismo perfil y vuelve a cargar [example.com](https://example.com/).
+</details>
+
+<details>
+<summary>El botón Descargar se queda cargando</summary>
+
+La vista previa todavía no se ha dibujado. Comprueba que ves la primera página y recarga el documento.
+</details>
+
+<details>
+<summary>La primera página sigue en blanco</summary>
+
+Recarga el documento, quédate al principio de la vista previa hasta que se vea la primera página y vuelve a descargar. Comprueba que **Copiar pagina 1 del visor** esté en **SI** en el menú de Tampermonkey.
+</details>
+
+<details>
+<summary>El archivo termina en _desofuscado.pdf</summary>
+
+El procesamiento ha fallado y se ha guardado el PDF solo descifrado. Abre la consola del navegador (F12), busca las líneas que empiezan por `[WuolahBetter]` y adjúntalas en un [issue](https://github.com/Alesis124/WuolahBetter/issues), sin datos de tu cuenta.
 </details>
 
 <details>
