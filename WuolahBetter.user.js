@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         WuolahBetter
 // @namespace    https://github.com/Alesis124/WuolahBetter
-// @version      1.3.1
-// @description  Mejoras para Wuolah: sustituye el boton nativo de descarga (PC y movil), bloqueado hasta que cargue la vista previa, con limpieza/reparacion de PDF, pagina 1 del visor, modo Pro en cliente y bloqueo de anuncios/analiticas.
+// @version      1.3.2
+// @description  Mejoras para Wuolah: sustituye el boton nativo de descarga (PC y movil), bloqueado hasta que cargue la vista previa, con limpieza/reparacion de PDF, pagina 1 del visor, maqueta de Super Wuolah sin desenfoque y marcada como tal, modo Pro en cliente y bloqueo de anuncios/analiticas.
 // @author       Alesis124
 // @license      MIT
 // @homepageURL  https://github.com/Alesis124/WuolahBetter
@@ -56,6 +56,7 @@
   const CONFIG_KEY_COPY_PAGE1 = 'wuolah_better_copy_page1_canvas';
   const CONFIG_KEY_USE_SHARE = 'wuolah_better_use_share';
   const CONFIG_KEY_HIDE_PRO_UI = 'wuolah_better_hide_pro_ui';
+  const CONFIG_KEY_VER_MAQUETA = 'wuolah_better_ver_maqueta';
 
   const isTouchDevice = ('ontouchstart' in window) || navigator.maxTouchPoints > 0;
   const isMobileUA = /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(navigator.userAgent);
@@ -119,9 +120,9 @@
     }
   `;
 
-  const UPSELL_CLEAN_RE = /^(hazte pro(\+)?|hazte pro plus|pro plus|pro\+|pasate a pro(\+)?|actualiza a pro(\+)?|mejora a pro(\+)?|desbloquea con pro(\+)?|desbloquea el pro(\+)?|free)$/;
-  const UPSELL_CONTAINS_RE = /\b(hazte pro(\+)?|pasate a pro(\+)?|actualiza a pro(\+)?|mejora a pro(\+)?|pro plus)\b/;
-  const PAYWALL_CLEAN_RE = /(acceso limitado a este documento|limitamos los archivos|pidele al creador|para asegurar la maxima velocidad|desbloquea este documento|solo para (usuarios )?pro|hazte pro para|documento disponible solo para pro|sube el documento en varias partes)/;
+  const UPSELL_CLEAN_RE = /^(hazte pro(\+)?|hazte super(\+)?|comprar super wuolah|super wuolah|hazte pro plus|pro plus|pro\+|pasate a pro(\+)?|pasate a super(\+)?|actualiza a pro(\+)?|actualiza a super(\+)?|mejora a pro(\+)?|mejora a super(\+)?|desbloquea con pro(\+)?|desbloquea con super(\+)?|desbloquea el pro(\+)?|free)$/;
+  const UPSELL_CONTAINS_RE = /\b(hazte pro(\+)?|hazte super(\+)?|comprar super wuolah|super wuolah|pasate a pro(\+)?|pasate a super(\+)?|actualiza a pro(\+)?|actualiza a super(\+)?|mejora a pro(\+)?|mejora a super(\+)?|pro plus)\b/;
+  const PAYWALL_CLEAN_RE = /(acceso limitado a este documento|limitamos los archivos|pidele al creador|para asegurar la maxima velocidad|desbloquea este documento|solo para (usuarios )?(pro|super)|hazte pro para|hazte super para|documento disponible solo para pro|documento disponible solo para super|sube el documento en varias partes|una app que te guia para aprobar|sigue con tu tutor ia|comprar super wuolah|desde 16,00)/;
 
   const log = (...a) => console.log(LOG_PREFIX, ...a);
   const warn = (...a) => console.warn(LOG_PREFIX, ...a);
@@ -159,6 +160,7 @@
   let copyPage1FromViewer = boolConf(CONFIG_KEY_COPY_PAGE1, true);
   let useShareApi = boolConf(CONFIG_KEY_USE_SHARE, false);
   let hideProUi = boolConf(CONFIG_KEY_HIDE_PRO_UI, true);
+  let verMaqueta = boolConf(CONFIG_KEY_VER_MAQUETA, true);
 
   let capturedPdfBuf = null;
   let capturedDocId = null;
@@ -499,12 +501,12 @@
 
   function isExcludedFromProUi(el) {
     if (!el || !el.closest) return false;
-    return !!el.closest('#wuolah-dl-progress, #wuolah-dl-style, .rpv-core__page-layer, .rpv-core__inner-container, canvas');
+    return !!el.closest('#wuolah-dl-progress, #wuolah-dl-style, .rpv-core__page-layer, .rpv-core__inner-container, canvas, [class*="PlaceholderDocumentPage"], [class*="PreviewViewer"], [class*="PreviewPages"], [class*="SubjectSuperWuolahPreviewModal"], [data-wb-ui]');
   }
 
   function elementContainsDownloadButton(el) {
     if (!el || !el.querySelector) return false;
-    if (el.querySelector('button[data-wuolah-better="1"]')) return true;
+    if (el.querySelector('button[data-wuolah-better="1"], [data-wb-ui]')) return true;
     const btns = el.querySelectorAll('button, a, [role="button"]');
     for (const b of btns) {
       if (isNativeWuolahDownloadButton(b)) return true;
@@ -893,7 +895,155 @@
     }, 100);
   }
 
+  // =========================================================================
+  // MAQUETAS DE SUPER WUOLAH (texto de relleno, no hay PDF real detras)
+  // =========================================================================
+  const MAQUETA_CSS = `
+    [class*="ContinueWithSuperWuolah_paywall"] { display: none !important; }
+    [class*="PreviewViewer"], [class*="PreviewPages"], [class*="PlaceholderDocumentPage"] {
+      filter: none !important;
+      -webkit-filter: none !important;
+      backdrop-filter: none !important;
+      -webkit-backdrop-filter: none !important;
+    }
+    [class*="PlaceholderDocumentPage"][aria-hidden="true"],
+    [class*="PlaceholderDocumentPage"] [aria-hidden="true"] {
+      visibility: visible !important;
+      opacity: 1 !important;
+      display: flex !important;
+    }
+  `;
+
+  function syncMaquetaStyle() {
+    let estilo = document.getElementById('wb-maqueta-style');
+    if (verMaqueta && !estilo) {
+      estilo = document.createElement('style');
+      estilo.id = 'wb-maqueta-style';
+      estilo.textContent = MAQUETA_CSS;
+      (document.head || document.documentElement).appendChild(estilo);
+    } else if (!verMaqueta && estilo) {
+      estilo.remove();
+    }
+  }
+
+  function irAApuntesReales(contexto, boton) {
+    let asignatura = location.pathname.startsWith('/apuntes/') ? location.pathname.replace(/\/$/, '') : null;
+    if (!asignatura) {
+      const enlace = Array.from(contexto.querySelectorAll('a[href*="/apuntes/"]'))
+        .find(a => !/-pdf-\d+/i.test(a.getAttribute('href')));
+      if (enlace) asignatura = new URL(enlace.href, location.href).pathname.replace(/\/$/, '');
+    }
+    const real = asignatura && Array.from(document.querySelectorAll('a[href*="-pdf-"]'))
+      .find(a => new URL(a.href, location.href).pathname.startsWith(asignatura + '/'));
+    if (real) location.assign(real.href);
+    else if (asignatura && asignatura !== location.pathname) location.assign(asignatura);
+    else boton.textContent = 'No veo apuntes de esta asignatura';
+  }
+
+  function crearBloqueMaqueta(contexto, enLateral) {
+    const bloque = document.createElement('div');
+    bloque.setAttribute('data-wb-ui', '1');
+    bloque.style.cssText = 'display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:12px 0;width:100%';
+
+    const nota = document.createElement('span');
+    nota.textContent = 'Maqueta de PDF: el texto es de relleno, no son apuntes reales.';
+    nota.style.cssText = 'color:#d97706;font-size:13px;font-weight:600';
+
+    const boton = document.createElement('button');
+    boton.type = 'button';
+    boton.textContent = 'Ver apuntes reales';
+    boton.style.cssText = 'border:0;border-radius:999px;background:#1e88e5;color:#fff;font:600 14px inherit;' +
+      'font-family:inherit;cursor:pointer;padding:' + (enLateral ? '10px 16px;width:100%' : '6px 14px');
+    boton.addEventListener('click', (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      irAApuntesReales(contexto, boton);
+    });
+
+    bloque.append(nota, boton);
+    return bloque;
+  }
+
+  function insertarTras(ancla, contexto, enLateral) {
+    if (ancla.parentElement.querySelector(':scope > [data-wb-ui]')) return;
+    ancla.after(crearBloqueMaqueta(contexto, enLateral));
+  }
+
+  // Sello sobre la vista previa de la lista. No bloquea los clics
+  function sellarVistaPrevia(tarjeta) {
+    // El recuadro de la vista previa es el hijo de bodyMain que lleva "25 paginas"
+    const cuerpo = tarjeta.querySelector('[class*="TimelineArtifact_bodyMain"]') || tarjeta;
+    const caja = Array.from(cuerpo.children)
+      .find(h => !h.hasAttribute('data-wb-ui') && /\d+\s*p[aá]ginas?/i.test(h.textContent)) || cuerpo;
+    // El boton "Abrir" de Wuolah queda siempre por encima del sello
+    const abrir = caja && caja.querySelector('[class*="ExtendedPinnedArtifact_buttonContainer"]');
+    if (abrir) {
+      if (getComputedStyle(abrir).position === 'static') abrir.style.position = 'relative';
+      abrir.style.zIndex = '6';
+    }
+    if (!caja || caja.querySelector(':scope > [data-wb-sello]')) return;
+    if (getComputedStyle(caja).position === 'static' || !getComputedStyle(caja).position) {
+      caja.style.position = 'relative';
+    }
+
+    const sello = document.createElement('div');
+    sello.setAttribute('data-wb-ui', '1');
+    sello.setAttribute('data-wb-sello', '1');
+    sello.style.cssText = 'position:absolute;inset:0;z-index:5;display:flex;align-items:flex-end;padding-bottom:28px;box-sizing:border-box;' +
+      'justify-content:center;pointer-events:none;overflow:hidden;background:rgba(0,0,0,.18)';
+
+    const marco = document.createElement('div');
+    marco.style.cssText = 'transform:rotate(-6deg);text-align:center;padding:10px 24px;max-width:85%;' +
+      'border:3px solid #f5a623;border-radius:12px;background:rgba(17,17,17,.88);' +
+      'box-shadow:0 10px 30px rgba(0,0,0,.45);color:#f5a623;font-family:inherit';
+
+    const titulo = document.createElement('div');
+    titulo.textContent = 'MAQUETA';
+    titulo.style.cssText = 'font-size:clamp(22px,3vw,38px);font-weight:800;letter-spacing:.18em;line-height:1.1';
+    const detalle = document.createElement('div');
+    detalle.textContent = 'Texto de relleno \u00b7 No son apuntes reales';
+    detalle.style.cssText = 'margin-top:4px;font-size:14px;font-weight:600;color:#fff';
+
+    marco.append(titulo, detalle);
+    sello.appendChild(marco);
+    caja.appendChild(sello);
+  }
+
+  function marcarMaquetas() {
+    if (!document.body) return;
+
+    // Sin abrir: la tarjeta fijada de Super Wuolah en las listas
+    document.querySelectorAll('[data-testid="super-wuolah-pinned-artifact"]').forEach(tarjeta => {
+      const estado = tarjeta.querySelector('[class*="TimelineArtifact_bodyDocumentStatus"]') ||
+        tarjeta.querySelector('[class*="TimelineArtifact_bodyTitle"]');
+      if (estado) insertarTras(estado, tarjeta, false);
+      sellarVistaPrevia(tarjeta);
+    });
+
+    // Ventana abierta: un boton mas en el lateral, debajo de "Comprar Super Wuolah"
+    const MAQUETA = '[class*="PlaceholderDocumentPage"]';
+    if (!document.querySelector(MAQUETA)) return;
+    Array.from(document.querySelectorAll('button, a')).filter(b =>
+      normalizeUiText(b.textContent) === 'comprar super wuolah' &&
+      !b.closest(MAQUETA + ', [class*="ContinueWithSuperWuolah"], [class*="paywall"], [data-testid="super-wuolah-pinned-artifact"]'))
+      .forEach(b => {
+        const precio = b.nextElementSibling;
+        const ancla = precio && normalizeUiText(precio.textContent).startsWith('desde') ? precio : b;
+        insertarTras(ancla, document, true);
+      });
+  }
+
+  let maquetaTimer = null;
+  function scheduleMaquetas() {
+    if (maquetaTimer) return;
+    maquetaTimer = setTimeout(() => {
+      maquetaTimer = null;
+      marcarMaquetas();
+    }, 300);
+  }
+
   function scheduleDomSync() {
+    scheduleMaquetas();
     scheduleNativeStateSync();
     if (hideProUi) scheduleProUiCleanup();
   }
@@ -1769,6 +1919,12 @@
       log(`Ocultar avisos no-PRO y anuncios: ${hideProUi ? 'SI' : 'NO'}`);
     });
 
+    GM_registerMenuCommand(`Ver maqueta de Super sin desenfoque: ${verMaqueta ? 'SI' : 'NO'}`, () => {
+      verMaqueta = !verMaqueta;
+      setStored(CONFIG_KEY_VER_MAQUETA, verMaqueta);
+      syncMaquetaStyle();
+    });
+
     GM_registerMenuCommand(`Copiar pagina 1 del visor: ${copyPage1FromViewer ? 'SI' : 'NO'}`, () => {
       copyPage1FromViewer = !copyPage1FromViewer;
       setStored(CONFIG_KEY_COPY_PAGE1, copyPage1FromViewer);
@@ -1794,11 +1950,12 @@
   function init() {
     recargarAlCambiarDeDocumento();
     descargarSiVengoDeLista();
-    log('Iniciando WuolahBetter v1.3.1');
+    log('Iniciando WuolahBetter v1.3.2');
     installNetworkHooks();
     installNativeDownloadInterceptor();
     applyCleanUi();
     syncProUiStyle();
+    syncMaquetaStyle();
     registerMenus();
 
     const mount = () => {
@@ -1835,6 +1992,7 @@
       }
       if (needsNativeSync) scheduleNativeStateSync();
       if (needsProCleanup && hideProUi) scheduleProUiCleanup();
+      if (needsProCleanup) scheduleMaquetas();
     });
     if (document.documentElement) {
       obs.observe(document.documentElement, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ['aria-label', 'title'] });
