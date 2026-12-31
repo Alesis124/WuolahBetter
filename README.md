@@ -32,7 +32,7 @@ Ese archivo no se podía usar tal cual: tenía el principio cifrado, a veces err
 | Android | Edge | [Instalar](instalacion/README.md#edge-android) |
 | iPhone y iPad | Safari, con Tampermonkey de la App Store (de pago) | [Instalar](instalacion/README.md#safari) |
 
-Chrome para Android no admite la extensión. En móvil puedes activar **Usar menu compartir movil** para enviar o guardar el PDF desde el menú del sistema.
+Chrome para Android no admite la extensión. En móvil y tableta se abre el menú del sistema para enviar o guardar el PDF. Si el navegador no lo permite, se descarga directamente.
 
 ## Cómo se procesa el documento
 
@@ -69,7 +69,7 @@ Guía paso a paso: [Ordenador](instalacion/README.md#ordenador) · [Android con 
 
 ## Opciones
 
-Se cambian desde el menú de Tampermonkey. Recarga la página después.
+Vienen todas activadas. Se cambian desde el menú de Tampermonkey y la página se recarga sola.
 
 | Opción del menú | Por defecto | Qué hace |
 | --- | :---: | --- |
@@ -77,10 +77,10 @@ Se cambian desde el menú de Tampermonkey. Recarga la página después.
 | Bloquear analiticas | Sí | Vacía los eventos que Wuolah envía a `/v2/events`. |
 | Quitar anuncios de interfaz | Sí | Vacía la lista de anuncios que pide la web. |
 | Ocultar avisos no-PRO y anuncios | Sí | Oculta banners, botones de «Hazte Pro» y huecos de publicidad. |
-| Limpiar distracciones CSS | No | Oculta los bloques sociales y secundarios. |
+| Limpiar distracciones CSS | Sí | Oculta los bloques sociales y secundarios. |
 | Ver maqueta de Super sin desenfoque | Sí | Muestra el texto de relleno de las maquetas. |
 | Copiar pagina 1 del visor | Sí | Recupera la primera página cuando falta o está en blanco. |
-| Usar menu compartir movil | No | Comparte el PDF en lugar de descargarlo. |
+| Usar menu compartir movil | Sí | En móvil y tableta, abre el menú de compartir en lugar de descargar. |
 
 ## Límites
 

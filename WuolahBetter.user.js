@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         WuolahBetter
 // @namespace    https://github.com/Alesis124/WuolahBetter
-// @version      1.3.2
+// @version      1.3.3
 // @description  Mejoras para Wuolah: sustituye el boton nativo de descarga (PC y movil), bloqueado hasta que cargue la vista previa, con limpieza/reparacion de PDF, pagina 1 del visor, maqueta de Super Wuolah sin desenfoque y marcada como tal, modo Pro en cliente y bloqueo de anuncios/analiticas.
 // @author       Alesis124
 // @license      MIT
@@ -76,7 +76,9 @@
   `;
 
   const PRO_UI_CSS = `
-    [data-wb-pro-hidden="1"] { display: none !important; }
+    [data-wb-pro-hidden="1"],
+    [data-wb-submenu-hidden="1"],
+    [data-wb-arrow-hidden="1"] { display: none !important; }
     iframe[src*="googlesyndication"],
     iframe[src*="doubleclick"],
     iframe[src*="imasdk.googleapis"],
@@ -168,6 +170,7 @@
   let seenPdfUrls = [];
   let isProcessing = false;
   let isDownloading = false;
+  let pendingAction = null;
 
   function getPdfLib() {
     try { if (typeof globalThis !== 'undefined' && globalThis['PDFLib']) return globalThis['PDFLib']; } catch (_) {}
@@ -211,8 +214,6 @@
     return /(?:obj|Catalog|Pages|endobj)/.test(s);
   }
 
-  // Comprueba el primer stream Flate que empieza en los primeros 1024 bytes.
-  // true = descomprime bien, false = esta corrupto, null = no hay ninguno.
   async function primerStreamOk(u8) {
     const texto = (a, b) => String.fromCharCode.apply(null, u8.subarray(a, b));
     const m = /<<([^<>]*\/FlateDecode[^<>]*)>>\s*stream\r?\n/.exec(texto(0, 1024));
@@ -240,7 +241,6 @@
 
   async function decodePdfBuffer(buf) {
     if (!buf || buf.byteLength < 5) return null;
-    // Wuolah aplica XOR 27 solo a los primeros N bytes y N cambia segun el PDF
     const u8 = new Uint8Array(buf.slice(0));
     let cifrados = 0;
     const probarCon = (n) => {
@@ -250,7 +250,6 @@
       return isPdfBuffer(u8.buffer);
     };
 
-    // Primero los tamanos habituales
     let mejor = null, puntos = -1;
     for (const n of [0, 128, 1024]) {
       if (!probarCon(n)) continue;
@@ -260,14 +259,12 @@
         return u8.buffer;
       }
       if (ok === null) {
-        // Sin stream que comprobar: gana el que deja mas palabras PDF legibles
         const inicio = String.fromCharCode.apply(null, u8.subarray(0, 1024));
         const total = (inicio.match(/endobj|endstream|\/Type|\/Filter|\/Length|\/Parent/g) || []).length;
         if (total > puntos) { puntos = total; mejor = n; }
       }
     }
 
-    // Si ninguno descomprime, probar el resto de tamanos
     for (let n = 1023; n >= 5; n--) {
       if (probarCon(n) && (await primerStreamOk(u8)) === true) {
         log('PDF valido con XOR de', n, 'bytes');
@@ -431,6 +428,15 @@
     return lista;
   }
 
+  function getPrimaryPdfUrl(docId) {
+    const urls = findCdnPdfUrls(docId);
+    if (urls.length > 0) return urls[0];
+    for (const u of seenPdfUrls) {
+      if (!docId || extractDocIdFromText(u) === docId) return u;
+    }
+    return seenPdfUrls[0] || null;
+  }
+
   function getPathname(urlStr) {
     try { return new URL(urlStr, location.origin).pathname; } catch (_) { return urlStr || ''; }
   }
@@ -485,7 +491,11 @@
         proUiStyleEl.remove();
         proUiStyleEl = null;
       }
-      document.querySelectorAll('[data-wb-pro-hidden="1"]').forEach(el => el.removeAttribute('data-wb-pro-hidden'));
+      document.querySelectorAll('[data-wb-pro-hidden="1"], [data-wb-submenu-hidden="1"], [data-wb-arrow-hidden="1"]').forEach(el => {
+        el.removeAttribute('data-wb-pro-hidden');
+        el.removeAttribute('data-wb-submenu-hidden');
+        el.removeAttribute('data-wb-arrow-hidden');
+      });
     }
   }
 
@@ -497,6 +507,23 @@
       .replace(/[^a-z0-9\s+]/g, ' ')
       .replace(/\s+/g, ' ')
       .trim();
+  }
+
+  function getCleanLabel(el) {
+    if (!el) return '';
+    try {
+      const clone = el.cloneNode(true);
+      clone.querySelectorAll(
+        'svg, .material-symbols-outlined, [class*="material-symbols"], [class*="iconContainer"], [class*="itemIcon"]'
+      ).forEach(n => n.remove());
+      let txt = (clone.textContent || '').trim();
+      txt = txt.replace(
+        /\b(arrow_right|arrow_left|arrow_drop_down|arrow_drop_up|chevron_right|chevron_left|keyboard_arrow_right|keyboard_arrow_left|download|share|more_vert|more_horiz|north_east|expand_more|expand_less)\b/gi,
+        ''
+      ).replace(/\s+/g, ' ').trim();
+      if (txt) return normalizeUiText(txt);
+    } catch (_) {}
+    return normalizeUiText((el.getAttribute && (el.getAttribute('aria-label') || el.getAttribute('title'))) || el.textContent || '');
   }
 
   function isExcludedFromProUi(el) {
@@ -546,6 +573,27 @@
 
   function applyProUiCleanup() {
     if (!hideProUi || !document.body) return;
+
+    try {
+      // Ocultar submenu "Sin publi / Con publi" si por lo que sea llegara a renderizarse
+      document.querySelectorAll('[class*="MaterialBaseUIMenu_popup"], [role="menu"]').forEach(menu => {
+        if (menu.getAttribute('data-wb-submenu-hidden') === '1') return;
+        const items = menu.querySelectorAll('[role="menuitem"]');
+        if (!items.length) return;
+        const txt = normalizeUiText(menu.textContent);
+        if (txt.includes('sin publi') || txt.includes('con publi')) {
+          menu.setAttribute('data-wb-submenu-hidden', '1');
+        }
+      });
+
+      // Ocultar SOLO la flechita arrow_right de los items del menu, sin tocar iconos ni texto
+      document.querySelectorAll('[role="menuitem"] span.material-symbols-outlined').forEach(sp => {
+        const t = (sp.textContent || '').trim();
+        if (t === 'arrow_right' || t === 'chevron_right' || t === 'keyboard_arrow_right' || t === 'arrow_drop_down') {
+          sp.setAttribute('data-wb-arrow-hidden', '1');
+        }
+      });
+    } catch (_) {}
 
     try {
       document.querySelectorAll('iframe').forEach(iframe => {
@@ -644,7 +692,7 @@
     proUiCleanupTimer = setTimeout(() => {
       proUiCleanupTimer = null;
       applyProUiCleanup();
-    }, 250);
+    }, 100);
   }
 
   // =========================================================================
@@ -676,7 +724,6 @@
 
   // =========================================================================
   // DESCARGA DESDE LAS LISTAS (feed, comunidades)
-  // La tarjeta no carga el PDF, asi que se abre el documento y se descarga alli
   // =========================================================================
   const CLAVE_PENDIENTE = 'wuolah_better_pendiente';
   let nombreDesdeLista = null;
@@ -685,7 +732,6 @@
     return /-pdf-\d+/i.test(location.pathname);
   }
 
-  // Aviso visible para saber en que paso va la descarga
   function aviso(texto) {
     log(texto);
     let caja = document.getElementById('wb-aviso');
@@ -703,6 +749,7 @@
 
   function esBotonDeLista(btn) {
     if (btn.getAttribute('data-testid') === 'timeline-download-button') return true;
+    if (btn.closest && btn.closest('[role="menu"], [class*="MaterialBaseUIMenu"]')) return false;
     return !enPaginaDeDocumento() &&
       !document.querySelector('.rpv-core__page-layer') &&
       normalizeUiText(btn.textContent) === 'descargar';
@@ -727,7 +774,6 @@
     const nombre = titulo
       ? titulo.textContent.trim().replace(/^.*:\s*/, '').replace(/^Apuntes\s*-\s*/i, '').replace(/[\\/:*?"<>|]/g, '')
       : null;
-    // sessionStorage se escribe al momento, antes de cambiar de pagina
     sessionStorage.setItem(CLAVE_PENDIENTE, JSON.stringify({ t: Date.now(), nombre }));
     aviso('abriendo el documento...');
 
@@ -774,7 +820,8 @@
 
   function isNativeWuolahDownloadButton(btn) {
     if (!btn || !(btn instanceof Element)) return false;
-    if (btn.closest && btn.closest('#wuolah-dl-progress, #wuolah-dl-style')) return false;
+    if (btn.closest && btn.closest('#wuolah-dl-progress, #wuolah-dl-style, [data-wb-ui]')) return false;
+    if (btn.closest && btn.closest('[role="menu"], [role="dialog"], [class*="MaterialBaseUIMenu"], [class*="ArtifactMenuDrawer"], [class*="ModalPopup"]')) return false;
     if (esBotonDeLista(btn)) return false;
 
     const rawTxt = (btn.textContent || btn.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim();
@@ -843,7 +890,7 @@
     if (previewPollTimer) return;
     previewPollTimer = setInterval(() => {
       const nativeBtns = findNativeDownloadButtons();
-      if (!nativeBtns.length) {
+      if (!nativeBtns.length && !pendingAction) {
         clearPreviewPolling();
         return;
       }
@@ -851,6 +898,12 @@
       if (isPreviewReady()) {
         clearPreviewPolling();
         syncNativeButtonsState();
+        if (pendingAction) {
+          const act = pendingAction;
+          pendingAction = null;
+          if (act.type === 'download') handleDownloadClick(act.btn);
+          else if (act.type === 'share') handleShareClick(act.btn);
+        }
       } else {
         nativeBtns.forEach(btn => setBtnBusy(btn, true, true));
       }
@@ -879,7 +932,7 @@
       }
     });
 
-    if (!isProcessing && !isPreviewReady() && nativeBtns.length > 0) {
+    if (!isProcessing && !isPreviewReady() && (nativeBtns.length > 0 || pendingAction)) {
       ensurePreviewPolling();
     } else {
       clearPreviewPolling();
@@ -896,7 +949,7 @@
   }
 
   // =========================================================================
-  // MAQUETAS DE SUPER WUOLAH (texto de relleno, no hay PDF real detras)
+  // MAQUETAS DE SUPER WUOLAH
   // =========================================================================
   const MAQUETA_CSS = `
     [class*="ContinueWithSuperWuolah_paywall"] { display: none !important; }
@@ -969,13 +1022,10 @@
     ancla.after(crearBloqueMaqueta(contexto, enLateral));
   }
 
-  // Sello sobre la vista previa de la lista. No bloquea los clics
   function sellarVistaPrevia(tarjeta) {
-    // El recuadro de la vista previa es el hijo de bodyMain que lleva "25 paginas"
     const cuerpo = tarjeta.querySelector('[class*="TimelineArtifact_bodyMain"]') || tarjeta;
     const caja = Array.from(cuerpo.children)
       .find(h => !h.hasAttribute('data-wb-ui') && /\d+\s*p[aá]ginas?/i.test(h.textContent)) || cuerpo;
-    // El boton "Abrir" de Wuolah queda siempre por encima del sello
     const abrir = caja && caja.querySelector('[class*="ExtendedPinnedArtifact_buttonContainer"]');
     if (abrir) {
       if (getComputedStyle(abrir).position === 'static') abrir.style.position = 'relative';
@@ -1012,7 +1062,6 @@
   function marcarMaquetas() {
     if (!document.body) return;
 
-    // Sin abrir: la tarjeta fijada de Super Wuolah en las listas
     document.querySelectorAll('[data-testid="super-wuolah-pinned-artifact"]').forEach(tarjeta => {
       const estado = tarjeta.querySelector('[class*="TimelineArtifact_bodyDocumentStatus"]') ||
         tarjeta.querySelector('[class*="TimelineArtifact_bodyTitle"]');
@@ -1020,7 +1069,6 @@
       sellarVistaPrevia(tarjeta);
     });
 
-    // Ventana abierta: un boton mas en el lateral, debajo de "Comprar Super Wuolah"
     const MAQUETA = '[class*="PlaceholderDocumentPage"]';
     if (!document.querySelector(MAQUETA)) return;
     Array.from(document.querySelectorAll('button, a')).filter(b =>
@@ -1048,17 +1096,341 @@
     if (hideProUi) scheduleProUiCleanup();
   }
 
+  // =========================================================================
+  // MENU DE TRES PUNTOS (Descargar / Compartir) Y BOTONES DE COMPARTIR
+  // =========================================================================
+  const MENU_CONTAINER_SEL = '[role="menu"], [class*="MaterialBaseUIMenu"], [class*="Menu_popup"]';
+
+  function closeOpenMenus() {
+    try {
+      const openMenus = document.querySelectorAll('[role="menu"]');
+      openMenus.forEach(m => {
+        try {
+          m.dispatchEvent(new KeyboardEvent('keydown', {
+            key: 'Escape', code: 'Escape', key: 'Esc', keyCode: 27, which: 27, bubbles: true, cancelable: true
+          }));
+        } catch (_) {}
+      });
+    } catch (_) {}
+
+    try {
+      const target = document.activeElement || document.body || document.documentElement;
+      const mk = () => new KeyboardEvent('keydown', {
+        key: 'Escape', code: 'Escape', key: 'Esc', keyCode: 27, which: 27, bubbles: true, cancelable: true
+      });
+      target.dispatchEvent(mk());
+      document.dispatchEvent(mk());
+      window.dispatchEvent(mk());
+    } catch (_) {}
+  }
+
+  function isMenuDownloadItem(el) {
+    if (!el || el.closest('#wuolah-dl-progress, #wuolah-dl-style, [data-wb-ui]')) return false;
+    if (!el.closest(MENU_CONTAINER_SEL)) return false;
+    if (el.getAttribute && (el.getAttribute('role') === 'menu' || el.getAttribute('role') === 'presentation')) return false;
+
+    const label = getCleanLabel(el);
+    const rawTxt = normalizeUiText(el.textContent || '');
+    const ariaLabel = normalizeUiText(el.getAttribute('aria-label') || '');
+    const title = normalizeUiText(el.getAttribute('title') || '');
+    const href = (el.getAttribute('href') || '').toLowerCase();
+
+    // "Descargar app" lleva a la tienda: no es el PDF
+    if (/play\.google|apps\.apple/.test(href) || /\b(app|aplicacion)\b/.test(`${label} ${rawTxt} ${ariaLabel} ${title}`)) return false;
+
+    if (/^(sin publi|con publi)\b/.test(label)) return true;
+    if (/^(sin publi|con publi)\b/.test(rawTxt)) return true;
+
+    if (/^(descargar|download)\b/.test(label)) return true;
+    if (/^(descargar|download)\b/.test(rawTxt)) return true;
+    if (/^(descargar|download)\b/.test(ariaLabel)) return true;
+    if (/^(descargar|download)\b/.test(title)) return true;
+
+    return false;
+  }
+
+  function isMenuShareItem(el) {
+    if (!el || el.closest('#wuolah-dl-progress, #wuolah-dl-style, [data-wb-ui]')) return false;
+    if (!el.closest(MENU_CONTAINER_SEL)) return false;
+    if (el.getAttribute && (el.getAttribute('role') === 'menu' || el.getAttribute('role') === 'presentation')) return false;
+    if (el.getAttribute('data-testid') === 'share-document') return true;
+
+    const label = getCleanLabel(el);
+    const rawTxt = normalizeUiText(el.textContent || '');
+    const ariaLabel = normalizeUiText(el.getAttribute('aria-label') || '');
+    return /^(compartir|share)\b/.test(label) ||
+           /^(compartir|share)\b/.test(rawTxt) ||
+           /^(compartir|share)\b/.test(ariaLabel);
+  }
+
+  function isFloatingShareButton(el) {
+    if (!el || el.closest('#wuolah-dl-progress, #wuolah-dl-style, [data-wb-ui]')) return false;
+    if (el.closest(MENU_CONTAINER_SEL)) return false;
+    if (el.closest('[class*="RecommendedDocuments"], [class*="TimelineArtifact"], [class*="SocialCommunity"], [class*="CommunityFeed"]')) return false;
+
+    const testId = (el.getAttribute('data-testid') || '').toLowerCase();
+    if (testId === 'share-document' || testId.includes('share')) return true;
+
+    const cls = (typeof el.className === 'string' ? el.className : '');
+    if (/share/i.test(cls)) return true;
+
+    const href = (el.getAttribute('href') || '').toLowerCase();
+    if (/wa\.me|whatsapp\.com|t\.me|telegram|twitter\.com\/intent|facebook\.com\/sharer|linkedin\.com\/share/i.test(href)) return true;
+
+    const meta = normalizeUiText([
+      el.getAttribute('aria-label'),
+      el.getAttribute('title'),
+      el.getAttribute('data-testid')
+    ].join(' '));
+    if (/\bshare\b/.test(meta) || meta.includes('compartir')) {
+      const inPreview = !!el.closest('[class*="DocumentPreview"], [class*="FloatingButtons"], [class*="NavigationRail"], [class*="ArtifactMenu"], [class*="DocumentSummaryCard"], [class*="DocumentActions"], [class*="DocumentHeader"], header, nav');
+      if (inPreview) return true;
+    }
+
+    const iconSpans = el.querySelectorAll('.material-symbols-outlined, [class*="material-symbols"]');
+    let iconTxt = '';
+    iconSpans.forEach(s => { iconTxt += ' ' + normalizeUiText(s.textContent); });
+    iconTxt = iconTxt.trim();
+    const normAll = normalizeUiText(el.textContent);
+    const looksLikeShareIcon = /\b(share|ios share|ios_share|upload|file upload|forward|reply)\b/.test(iconTxt) ||
+      /(^|\s)(share|ios share|upload)(\s|$)/.test(normAll) ||
+      /^ios\s?share/.test(normAll);
+
+    if (looksLikeShareIcon) {
+      const inPreviewArea = !!el.closest(
+        '[class*="DocumentPreview"], [class*="FloatingButtons"], [class*="NavigationRail"], ' +
+        '[class*="ArtifactMenu"], [class*="DocumentSummaryCard"], [class*="DocumentActions"], [class*="DocumentHeader"]'
+      );
+      if (inPreviewArea) return true;
+    }
+
+    return false;
+  }
+
+  // =========================================================================
+  // PREPARACION DE PDF (desofuscar, GulagCleaner, pagina 1)
+  // =========================================================================
+  async function preparePdfBuffer(docId) {
+    log('Obteniendo PDF...');
+    const decodedBuf = await getPdfBuffer(docId);
+    if (!decodedBuf) {
+      throw new Error('No se encontro el PDF. Espera a que el visor cargue el documento.');
+    }
+
+    let workingBuf = decodedBuf;
+    try {
+      const cleaned = await cleanWithGulag(decodedBuf);
+      if (cleaned && (await limpiezaValida(decodedBuf, cleaned))) {
+        workingBuf = cleaned;
+        log('Usando PDF limpio de GulagCleaner.');
+      } else if (cleaned) {
+        warn('GulagCleaner perdio paginas; se descarga el PDF sin limpiar.');
+      }
+    } catch (e) {
+      warn('GulagCleaner fallo:', e.message);
+    }
+
+    let finalBuf = workingBuf;
+    try {
+      finalBuf = await processPdfWithCanvasPage1(workingBuf);
+    } catch (e) {
+      warn('No se pudo incrustar pagina 1, se usa el buffer limpio:', e.message);
+    }
+
+    return {
+      finalBuf,
+      decodedBuf,
+      pdfUrl: getPrimaryPdfUrl(docId)
+    };
+  }
+
+  function buildShareText(pdfUrl) {
+    if (pdfUrl) return pdfUrl;
+    return location.href || '';
+  }
+
+  async function handleShareClick(triggerBtn) {
+    if (isProcessing) {
+      log('Ya hay una descarga/compartir en curso.');
+      return;
+    }
+    if (!isPreviewReady()) {
+      pendingAction = { type: 'share', btn: triggerBtn || null };
+      if (triggerBtn && triggerBtn instanceof Element) setBtnBusy(triggerBtn, true, true);
+      ensurePreviewPolling();
+      aviso('esperando la vista previa para compartir...');
+      log('Vista previa aun cargando; no se inicia el compartir.');
+      return;
+    }
+
+    const docId = getCurrentDocId();
+    if (!docId && !capturedPdfBuf && seenPdfUrls.length === 0) {
+      err('No se pudo identificar el documento.');
+      return;
+    }
+
+    setLoading(true, triggerBtn);
+    try {
+      aviso('preparando el PDF para compartir...');
+      const { finalBuf, pdfUrl } = await preparePdfBuffer(docId);
+      const baseName = getDocumentNameFallback(docId).replace(/\.pdf$/i, '');
+      const filename = `${baseName}.pdf`;
+      const shareText = buildShareText(pdfUrl);
+      const blob = new Blob([finalBuf], { type: 'application/pdf' });
+
+      let shared = false;
+
+      if (typeof navigator.share === 'function') {
+        try {
+          const file = new File([blob], filename, { type: 'application/pdf' });
+          const fileShareData = { files: [file], title: filename, text: shareText };
+          if (!navigator.canShare || navigator.canShare(fileShareData)) {
+            await navigator.share(fileShareData);
+            shared = true;
+            log('Compartido PDF procesado:', filename);
+          }
+        } catch (e) {
+          if (e && e.name === 'AbortError') {
+            log('Compartir cancelado por el usuario.');
+            return;
+          }
+          warn('Web Share con archivo fallo:', e.message);
+        }
+
+        if (!shared) {
+          try {
+            await navigator.share({ title: filename, text: shareText });
+            shared = true;
+            log('Compartido enlace del PDF.');
+          } catch (e) {
+            if (e && e.name === 'AbortError') {
+              log('Compartir cancelado por el usuario.');
+              return;
+            }
+            warn('Web Share de enlace fallo:', e.message);
+          }
+        }
+      }
+
+      if (!shared) {
+        let copied = false;
+        try {
+          if (navigator.clipboard && navigator.clipboard.writeText) {
+            await navigator.clipboard.writeText(shareText);
+            copied = true;
+          }
+        } catch (_) {}
+        if (copied) aviso('enlace copiado; descargando PDF limpio...');
+        await triggerDownload(finalBuf, filename);
+        if (!copied) aviso('descargando PDF limpio...');
+      }
+
+      capturedPdfBuf = null;
+      log(`Compartir completado: ${filename}`);
+    } catch (e) {
+      err('Error al compartir:', e);
+      aviso('error al preparar para compartir: ' + e.message);
+      try {
+        const fallbackText = buildShareText(getPrimaryPdfUrl(docId));
+        if (typeof navigator.share === 'function') {
+          await navigator.share({ title: 'Documento Wuolah', text: fallbackText });
+        } else if (navigator.clipboard && navigator.clipboard.writeText) {
+          await navigator.clipboard.writeText(fallbackText);
+          aviso('enlace copiado al portapapeles.');
+        }
+      } catch (_) {}
+    } finally {
+      setLoading(false, triggerBtn);
+    }
+  }
+
   function installNativeDownloadInterceptor() {
     if (window.__wuolahBetterNativeClickBound) return;
     window.__wuolahBetterNativeClickBound = true;
+
+    let lastMenuActionTime = 0;
+
+    const MENU_EVENTS = [
+      'pointerenter', 'mouseenter', 'pointerover', 'mouseover',
+      'pointermove', 'mousemove',
+      'pointerdown', 'mousedown', 'pointerup', 'mouseup',
+      'click'
+    ];
+
+    const handleMenuCapture = (ev) => {
+      try {
+        let target = ev.target;
+        if (target && target.nodeType === 3) target = target.parentElement;
+        if (!target || !target.closest) return;
+
+        const menuItem = target.closest('[role="menuitem"], button, a, [role="button"]');
+        if (!menuItem) return;
+
+        if (isMenuDownloadItem(menuItem)) {
+          ev.preventDefault();
+          ev.stopPropagation();
+          ev.stopImmediatePropagation();
+
+          if (ev.type === 'pointerdown' || ev.type === 'mousedown' || ev.type === 'click') {
+            const now = Date.now();
+            if (now - lastMenuActionTime < 600) return;
+            lastMenuActionTime = now;
+
+            closeOpenMenus();
+            setTimeout(closeOpenMenus, 50);
+
+            if (isProcessing) {
+              log('Descarga ya en curso; clic de menu ignorado.');
+              return;
+            }
+            log('Interceptado Descargar del menu de tres puntos (descarga directa, sin submenu)');
+            handleDownloadClick(menuItem);
+          }
+          return;
+        }
+
+        if (isMenuShareItem(menuItem)) {
+          ev.preventDefault();
+          ev.stopPropagation();
+          ev.stopImmediatePropagation();
+
+          if (ev.type === 'pointerdown' || ev.type === 'mousedown' || ev.type === 'click') {
+            const now = Date.now();
+            if (now - lastMenuActionTime < 600) return;
+            lastMenuActionTime = now;
+
+            closeOpenMenus();
+            setTimeout(closeOpenMenus, 50);
+
+            log('Interceptado Compartir del menu de tres puntos');
+            handleShareClick(menuItem);
+          }
+          return;
+        }
+      } catch (_) {}
+    };
+
+    MENU_EVENTS.forEach(evType => {
+      window.addEventListener(evType, handleMenuCapture, true);
+    });
 
     document.addEventListener('click', (ev) => {
       try {
         let target = ev.target;
         if (target && target.nodeType === 3) target = target.parentElement;
         if (!target || !target.closest) return;
-        const btn = target.closest('button, a, [role="button"]');
+
+        const btn = target.closest('button, a, [role="button"], [role="menuitem"]');
         if (!btn) return;
+
+        if (isFloatingShareButton(btn)) {
+          ev.preventDefault();
+          ev.stopPropagation();
+          ev.stopImmediatePropagation();
+          log('Interceptado boton flotante de compartir');
+          handleShareClick(btn);
+          return;
+        }
 
         if (esBotonDeLista(btn) && btn.getAttribute('data-wb-nativo') !== '1') {
           const tarjeta = buscarTarjeta(btn);
@@ -1069,6 +1441,7 @@
           abrirYDescargar(btn, tarjeta);
           return;
         }
+
         if (!isNativeWuolahDownloadButton(btn)) return;
 
         ev.preventDefault();
@@ -1081,6 +1454,7 @@
         }
         if (!isPreviewReady()) {
           setBtnBusy(btn, true, true);
+          pendingAction = { type: 'download', btn: btn || null };
           ensurePreviewPolling();
           log('Vista previa aun cargando; descarga bloqueada hasta que el visor este listo.');
           return;
@@ -1620,7 +1994,6 @@
     }
   }
 
-  // GulagCleaner puede vaciar un PDF que no reconoce: solo vale si conserva las paginas
   async function limpiezaValida(original, limpio) {
     const contar = async (buf) => {
       try { return (await loadPdfDocSanitized(buf.slice(0))).getPageCount(); } catch (_) { return 0; }
@@ -1631,7 +2004,6 @@
     return despues > 0 && despues >= antes / 3;
   }
 
-  // La captura del visor es una imagen: solo se usa si la pagina 1 falta o esta en blanco
   function paginaConContenido(pdfDoc, pdfLib) {
     const { PDFName, PDFDict, PDFArray } = pdfLib;
     try {
@@ -1819,8 +2191,10 @@
       return;
     }
     if (!isPreviewReady()) {
-      if (triggerBtn) setBtnBusy(triggerBtn, true, true);
+      pendingAction = { type: 'download', btn: triggerBtn || null };
+      if (triggerBtn && triggerBtn instanceof Element) setBtnBusy(triggerBtn, true, true);
       ensurePreviewPolling();
+      aviso('esperando la vista previa...');
       log('Vista previa aun cargando; no se inicia la descarga.');
       return;
     }
@@ -1832,32 +2206,7 @@
 
     setLoading(true, triggerBtn);
     try {
-      log('Obteniendo PDF...');
-      const decodedBuf = await getPdfBuffer(docId);
-      if (!decodedBuf) {
-        throw new Error('No se encontro el PDF. Espera a que el visor cargue el documento.');
-      }
-
-      let workingBuf = decodedBuf;
-      try {
-        const cleaned = await cleanWithGulag(decodedBuf);
-        if (cleaned && (await limpiezaValida(decodedBuf, cleaned))) {
-          workingBuf = cleaned;
-          log('Usando PDF limpio de GulagCleaner.');
-        } else if (cleaned) {
-          warn('GulagCleaner perdio paginas; se descarga el PDF sin limpiar.');
-        }
-      } catch (e) {
-        warn('GulagCleaner fallo:', e.message);
-      }
-
-      let finalBuf = workingBuf;
-      try {
-        finalBuf = await processPdfWithCanvasPage1(workingBuf);
-      } catch (e) {
-        warn('No se pudo incrustar pagina 1, se usa el buffer limpio:', e.message);
-      }
-
+      const { finalBuf } = await preparePdfBuffer(docId);
       const baseName = getDocumentNameFallback(docId).replace(/\.pdf$/i, '');
       const filename = `${baseName}.pdf`;
 
@@ -1931,14 +2280,13 @@
       log(`Copiar pagina 1 del visor: ${copyPage1FromViewer ? 'SI' : 'NO'}`);
     });
 
-    GM_registerMenuCommand(`Usar menu compartir movil: ${useShareApi ? 'SI' : 'NO'}`, () => {
+    GM_registerMenuCommand(`Usar menu compartir movil al descargar: ${useShareApi ? 'SI' : 'NO'}`, () => {
       useShareApi = !useShareApi;
       setStored(CONFIG_KEY_USE_SHARE, useShareApi);
-      log(`Usar menu compartir movil: ${useShareApi ? 'SI' : 'NO'}`);
+      log(`Usar menu compartir movil al descargar: ${useShareApi ? 'SI' : 'NO'}`);
     });
   }
 
-  // Wuolah cambia de documento sin recargar y se quedaba el PDF anterior en memoria
   function recargarAlCambiarDeDocumento() {
     const inicial = extractDocIdFromText(location.pathname);
     setInterval(() => {
@@ -1950,7 +2298,7 @@
   function init() {
     recargarAlCambiarDeDocumento();
     descargarSiVengoDeLista();
-    log('Iniciando WuolahBetter v1.3.2');
+    log('Iniciando WuolahBetter v1.3.3');
     installNetworkHooks();
     installNativeDownloadInterceptor();
     applyCleanUi();
