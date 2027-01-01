@@ -71,7 +71,14 @@ Guía paso a paso: [Ordenador](instalacion/README.md#ordenador) · [Android con 
 
 ## Opciones
 
-Se cambian desde el menú de Tampermonkey. Recarga la página después para asegurarte de que se aplican.
+Se cambian desde el menú de Tampermonkey; cada opción alterna entre SI y NO al pulsarla. Con una página de Wuolah abierta:
+
+- **Ordenador:** pulsa el icono de Tampermonkey. Si no lo ves, está en la pieza de puzle.
+- **Firefox en Android:** tres puntos → **Extensiones** → **Tampermonkey**.
+- **Edge en Android:** tres rayas → **Extensiones** → **Tampermonkey**.
+- **Safari en iPhone o iPad:** menú de página, junto a la dirección (a veces **aA**) → **Tampermonkey**.
+
+Después, recarga la página para aplicar el cambio.
 
 | Opción del menú | Por defecto | Qué hace |
 | --- | :---: | --- |
@@ -97,4 +104,4 @@ Se cambian desde el menú de Tampermonkey. Recarga la página después para aseg
 - De **[WuolahExtra](https://github.com/pablouser1/WuolahExtra)**, de Pablo Ferreiro, adapté opciones de interfaz y privacidad, incluido el modo Pro local. WuolahExtra permite eliminar la primera página; yo quería conservarla porque en mis apuntes tenía contenido.
 - El tratamiento del PDF usa [GulagCleaner](https://github.com/YM162/gulag-cleaner-cli), de YM162 (GPL-3.0), y [pdf-lib](https://github.com/Hopding/pdf-lib).
 
-[Licencia MIT](LICENSE)
+WuolahBetter se distribuye bajo la [licencia GPL-3.0](LICENSE). Las partes adaptadas de WuolahExtra conservan su aviso MIT en [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). Consulta el [historial de cambios](CHANGELOG.md).

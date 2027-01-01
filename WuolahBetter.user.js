@@ -1,10 +1,10 @@
 // ==UserScript==
 // @name         WuolahBetter
 // @namespace    https://github.com/Alesis124/WuolahBetter
-// @version      1.3.3
+// @version      1.3.4
 // @description  Mejoras para Wuolah: sustituye el boton nativo de descarga (PC y movil), bloqueado hasta que cargue la vista previa, con limpieza/reparacion de PDF, pagina 1 del visor, maqueta de Super Wuolah sin desenfoque y marcada como tal, modo Pro en cliente y bloqueo de anuncios/analiticas.
 // @author       Alesis124
-// @license      MIT
+// @license      GPL-3.0-only
 // @homepageURL  https://github.com/Alesis124/WuolahBetter
 // @supportURL   https://github.com/Alesis124/WuolahBetter/issues
 // @updateURL    https://raw.githubusercontent.com/Alesis124/WuolahBetter/main/WuolahBetter.user.js
@@ -34,12 +34,14 @@
  * ============================================================
  *                       WuolahBetter
  * ============================================================
- * Copyright (c) 2026 Alesis124
+ * Copyright (c) 2026-2027 Alesis124
  * https://github.com/Alesis124/WuolahBetter
  *
  * Autor y mantenimiento: Alesis124
  * Creditos: Pablo Ferreiro (WuolahExtra v1.4.2) - https://github.com/pablouser1/WuolahExtra
- * Licencia MIT.
+ * GulagCleaner (YM162, GPL-3.0) - https://github.com/YM162/gulag-cleaner-cli
+ * SPDX-License-Identifier: GPL-3.0-only
+ * Avisos de terceros: THIRD_PARTY_NOTICES.md
  * ============================================================
  */
 
