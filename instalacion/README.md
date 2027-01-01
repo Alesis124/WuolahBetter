@@ -165,7 +165,7 @@ https://raw.githubusercontent.com/Alesis124/WuolahBetter/main/WuolahBetter.user.
 ```
 
 4. Abre o recarga [Wuolah](https://wuolah.com/) y entra en un documento. Espera a que se vea la primera página: el botón **Descargar** muestra un círculo de carga hasta que la vista previa está lista.
-5. Pulsa **Descargar**. Las opciones del script están en el menú de Tampermonkey y se explican en el [README](../README.md#opciones).
+5. Pulsa **Descargar**. Las opciones del script están en el menú de Tampermonkey y se explican en el [README](../README.md#opciones-y-configuración).
 
 Tampermonkey busca las actualizaciones en esa misma dirección. Para forzarlo, entra en **Panel de control → Utilidades** o usa la opción de buscar actualizaciones del menú de la extensión.
 
